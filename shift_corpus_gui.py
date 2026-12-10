@@ -23,7 +23,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 ROOT = Path(__file__).resolve().parent
 ENGINE = ROOT / "shift_corpus_engine.py"
 API_TEST_URL = "https://arctic-shift.photon-reddit.com/api/comments/search?subreddit=politics&limit=1"
@@ -109,7 +109,7 @@ ERROR_EN = {
 # UI strings only; subprocess output remains verbatim for reproducibility.
 I18N = {
     'zh': {
-        'window_title': 'ShiftCorpus GUI v1.1.1 · Reddit 语料采集器',
+        'window_title': 'ShiftCorpus GUI v1.1.2 · Reddit 语料采集器',
         'subtitle': 'Arctic Shift 研究语料采集 · 可视化参数、连接诊断和实时进度',
         'language': '语言 / Language', 'range': '采集范围与抽样', 'filters': '清洗与输出',
         'subreddit': 'Subreddit', 'seed': '随机种子 Seed', 'after': '开始日期（含）',
@@ -124,7 +124,7 @@ I18N = {
         'output_folder': '输出根目录', 'browse': '浏览…',
         'output_hint': '每次采集自动创建独立子文件夹，保存语料、索引、CSV、JSONL、query.json和运行日志',
         'command': '即将执行的命令', 'copy': '复制命令', 'start': '▶  开始采集',
-        'stop': '■  停止', 'test': '测试 API 连接', 'open_folder': '打开本次输出文件夹',
+        'stop': 'Ⅱ 暂停', 'resume': '▶ 恢复任务', 'resume_choose': '选择之前的采集任务文件夹', 'resume_error': '无法恢复任务', 'resume_msg': '继续原任务：{path}', 'test': '测试 API 连接', 'open_folder': '打开本次输出文件夹',
         'progress': '运行进度', 'logs': '实时日志与诊断信息', 'clear': '清空日志',
         'ready': '就绪 · 等待开始', 'not_started': '尚未开始',
         'estimated': '预计 {windows} 个窗口 · 覆盖 {days} 天 · 计划采样 {target} 条评论（实际取决于 API）',
@@ -137,20 +137,20 @@ I18N = {
         'current_window': '当前窗口：{window}',
         'progress_detail': '{done}/{total} 窗口 · 当前窗口第 {day}/{days} 天',
         'completed': '完成', 'finished': '采集完成。请检查输出文件夹。',
-        'stopped': '已停止', 'stopped_msg': '用户停止了采集。',
-        'failed': '失败（退出码 {code}）', 'failed_msg': '采集未正常完成；请查看上方具体 API 错误。',
-        'stopping': '正在停止', 'stop_requested': '已请求终止采集进程…',
+        'stopped': '已暂停', 'stopped_msg': '已暂停。已完成日期已保存；使用恢复任务继续。',
+        'failed': '失败（退出码 {code}）', 'failed_msg': '任务未完成；已保存日期。请查看错误，修复后使用恢复任务。',
+        'stopping': '正在暂停', 'stop_requested': '正在暂停；未完成的当天将在恢复时重新采集…',
         'api_testing': 'API 诊断：正在连接 Arctic Shift…',
         'api_ok': 'API 连接成功：HTTP {status}{detail}',
         'valid_json': '；收到有效 JSON', 'bad_json_structure': '；收到响应，但 JSON 结构异常',
         'invalid_json': '；返回内容不是有效 JSON',
         'api_http_error': 'API 服务器返回 HTTP {code}：{reason}',
         'api_failure': 'API 连接失败：{kind}: {error}',
-        'close_title': '正在采集', 'close_prompt': '采集仍在运行。退出将停止采集，确定退出吗？',
+        'close_title': '正在采集', 'close_prompt': '采集仍在运行。退出将暂停任务，已完成日期保留。确定退出吗？',
         'argument_error': '输入参数无效：{error}',
     },
     'en': {
-        'window_title': 'ShiftCorpus GUI v1.1.1 · Reddit Corpus Collector',
+        'window_title': 'ShiftCorpus GUI v1.1.2 · Reddit Corpus Collector',
         'subtitle': 'Arctic Shift research collector · Settings, connection diagnostics, and live progress',
         'language': 'Language / 语言', 'range': 'Collection & sampling', 'filters': 'Filters & export',
         'subreddit': 'Subreddit', 'seed': 'Random seed', 'after': 'Start date (inclusive)',
@@ -165,7 +165,7 @@ I18N = {
         'output_folder': 'Output root folder', 'browse': 'Browse…',
         'output_hint': 'Each collection gets its own folder containing corpora, index, CSV, JSONL, query.json, and run log',
         'command': 'Command preview', 'copy': 'Copy command', 'start': '▶  Start collection',
-        'stop': '■  Stop', 'test': 'Test API connection', 'open_folder': 'Open latest run folder',
+        'stop': 'Ⅱ Pause', 'resume': '▶ Resume run', 'resume_choose': 'Select an existing collection run folder', 'resume_error': 'Cannot resume run', 'resume_msg': 'Resuming original run: {path}', 'test': 'Test API connection', 'open_folder': 'Open latest run folder',
         'progress': 'Collection progress', 'logs': 'Live log & diagnostics', 'clear': 'Clear log',
         'ready': 'Ready · Waiting to start', 'not_started': 'Not started',
         'estimated': 'Est. {windows} windows · {days} days · target {target} comments (subject to API availability)',
@@ -178,16 +178,16 @@ I18N = {
         'read_error': 'Log reader error: {error}', 'current_window': 'Current window: {window}',
         'progress_detail': '{done}/{total} windows · day {day}/{days} of current window',
         'completed': 'Complete', 'finished': 'Collection finished. Check the output folder.',
-        'stopped': 'Stopped', 'stopped_msg': 'Collection stopped by user.',
-        'failed': 'Failed (exit code {code})', 'failed_msg': 'Collection did not finish; see API errors above.',
-        'stopping': 'Stopping', 'stop_requested': 'Termination requested…',
+        'stopped': 'Paused', 'stopped_msg': 'Paused. Completed days are saved; use Resume run to continue.',
+        'failed': 'Failed (exit code {code})', 'failed_msg': 'Collection incomplete; saved days remain. Check the error, then resume.',
+        'stopping': 'Pausing', 'stop_requested': 'Pausing; the unfinished day will be retried on resume…',
         'api_testing': 'API diagnostic: connecting to Arctic Shift…',
         'api_ok': 'API connection successful: HTTP {status}{detail}',
         'valid_json': '; valid JSON received', 'bad_json_structure': '; unusual JSON structure',
         'invalid_json': '; response was not valid JSON',
         'api_http_error': 'API returned HTTP {code}: {reason}',
         'api_failure': 'API connection failed: {kind}: {error}',
-        'close_title': 'Collection in progress', 'close_prompt': 'Collection is still running. Exit and stop collection?',
+        'close_title': 'Collection in progress', 'close_prompt': 'Exit and pause? Completed days will remain saved.',
         'argument_error': 'Invalid arguments: {error}',
     },
 }
@@ -309,7 +309,7 @@ class App(tk.Tk):
             variable.trace_add('write', lambda *_: self._update_preview())
         self._refresh_window_options()
         self._update_preview()
-        self.after(120, self._poll)
+        self._poll_id = self.after(120, self._poll)
         self.protocol('WM_DELETE_WINDOW', self._close)
 
     def error(self, error):
@@ -337,6 +337,7 @@ class App(tk.Tk):
             self._log(old_logs)
         self.start_button.configure(state='disabled' if running else 'normal')
         self.stop_button.configure(state='normal' if running else 'disabled')
+        self.resume_button.configure(state='disabled' if running else 'normal')
         self.test_button.configure(state='disabled' if self.test_busy else 'normal')
         self.status.set(self.t(old_status, **getattr(self, 'status_args', {})) if old_status in I18N[self.language.get()] else old_status)
         if self.current_window.get() not in (I18N['zh']['not_started'], I18N['en']['not_started']):
@@ -429,7 +430,9 @@ class App(tk.Tk):
         self.start_button = ttk.Button(actions, text=self.t('start'), style='Primary.TButton', command=self._start)
         self.start_button.pack(side='left')
         self.stop_button = ttk.Button(actions, text=self.t('stop'), command=self._stop, state='disabled')
-        self.stop_button.pack(side='left', padx=8)
+        self.stop_button.pack(side='left', padx=6)
+        self.resume_button = ttk.Button(actions, text=self.t('resume'), command=self._resume)
+        self.resume_button.pack(side='left', padx=(0, 6))
         self.test_button = ttk.Button(actions, text=self.t('test'), command=self._test_api)
         self.test_button.pack(side='left', padx=(2, 8))
         ttk.Button(actions, text=self.t('open_folder'), command=self._open_folder).pack(side='left')
@@ -582,7 +585,7 @@ class App(tk.Tk):
         self.logs.configure(state='normal');self.logs.delete('1.0','end');self.logs.configure(state='disabled')
 
     def _start(self):
-        if self.proc and self.proc.poll() is None:
+        if self.proc is not None:
             return
         values = self._values()
         try:
@@ -607,9 +610,61 @@ class App(tk.Tk):
             'started_at': now.isoformat(), 'status': 'starting',
             'run_folder': dest.name,
             'settings': values, 'command': command,
-            'files_note': 'Corpus files are written at successful completion; collection.log is streaming.'
+            'files_note': 'Completed days are saved in checkpoints/; final corpus files are written at successful completion.'
         }
-        (dest / 'run_manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        try:
+            self._launch_run(command, dest, manifest, now, resume=False)
+        except OSError as exc:
+            messagebox.showerror(self.t('cannot_create'), str(exc))
+
+    def _resume(self):
+        if self.proc is not None:
+            return
+        initial = self.last_run_dir or Path(self.vars['out'].get()).expanduser()
+        choice = filedialog.askdirectory(initialdir=str(initial), title=self.t('resume_choose'))
+        if not choice:
+            return
+        dest = Path(choice).resolve()
+        try:
+            manifest = json.loads((dest / 'run_manifest.json').read_text(encoding='utf-8'))
+            if manifest.get('version') != VERSION:
+                raise ValueError('A v1.1.2 run folder is required / 请选择 v1.1.2 任务文件夹')
+            checkpoint_exists = (dest / 'checkpoints' / 'settings.json').is_file()
+            if not checkpoint_exists and (any((dest / 'checkpoints').rglob('*.json')) or (dest / 'query.json').exists()):
+                raise ValueError('Checkpoint settings are missing / 缺少原始任务参数，请勿覆盖已有检查点')
+            if (dest / 'checkpoints' / 'completed.json').exists():
+                raise ValueError('Run is already complete / 此任务已完成')
+            values = dict(manifest['settings'])
+            command = make_command(values)
+            command[command.index('--out') + 1] = str(dest)
+            if checkpoint_exists:
+                command.append('--resume')
+            # Check the engine lock before touching manifest; engine checks again on launch.
+            from shift_corpus_engine import run_lock
+            with run_lock(dest):
+                pass
+            for key in self.vars:
+                if key not in ('only_period', 'out'):
+                    self.vars[key].set(values[key])
+            self.vars['out'].set(str(dest.parent))
+            self.vars['only_period'].set(values.get('only_period', ''))
+            self._refresh_window_options()
+            now = datetime.now().astimezone()
+            manifest.setdefault('resume_history', []).append({'resumed_at': now.isoformat(), 'command': command})
+            self._log(self.t('resume_msg', path=dest), 'good')
+            self._launch_run(command, dest, manifest, now, resume=True)
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            messagebox.showerror(self.t('resume_error'), str(exc))
+
+    def _launch_run(self, command, dest, manifest, now, resume=False):
+        from shift_corpus_engine import atomic_json
+        self.last_run_dir = dest
+        self.run_started_at = now
+        self.active_settings = dict(manifest["settings"])
+        manifest.update({'status': 'starting', 'last_session_at': now.isoformat()})
+        manifest.pop('exit_code', None)
+        manifest.pop('finished_at', None)
+        atomic_json(dest / 'run_manifest.json', manifest)
         self.stopping = False
         self.window_completed = 0
         self.day_progress = 0
@@ -631,12 +686,14 @@ class App(tk.Tk):
         except OSError as exc:
             manifest['status'] = 'launch_failed'
             manifest['error'] = str(exc)
-            (dest / 'run_manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-            (dest / 'collection.log').write_text(f'Launch failed: {exc}\n', encoding='utf-8')
+            atomic_json(dest / 'run_manifest.json', manifest)
+            with (dest / 'collection.log').open('a', encoding='utf-8') as stream:
+                stream.write(f'Launch failed: {exc}\n')
             self._log(self.t('launch_error', error=exc), 'error')
             return
         self._status('collecting')
         self.start_button.configure(state='disabled')
+        self.resume_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
         threading.Thread(target=self._read_output, args=(self.proc, dest), daemon=True).start()
 
@@ -671,8 +728,9 @@ class App(tk.Tk):
         if m:
             self.day_progress+=1
         try:
-            windows,_,_=estimate_windows(self.vars['after'].get(),self.vars['before'].get(),int(self.vars['period_days'].get()),int(self.vars['sample_per_period'].get()),str(self.vars['partial_policy'].get()))
-            if self.vars['only_period'].get().strip():windows=1
+            settings = getattr(self, 'active_settings', self._values())
+            windows,_,_=estimate_windows(settings['after'], settings['before'], int(settings['period_days']), int(settings['sample_per_period']), str(settings['partial_policy']))
+            if str(settings.get('only_period', '')).strip():windows=1
             value=((self.window_completed-1)+self.day_progress/max(1,self.active_days))/max(1,windows)*100
             self.progress.configure(value=max(0,min(99.5,value)))
             self.progress_label.set(self.t('progress_detail',done=max(0,self.window_completed),total=windows,day=self.day_progress,days=self.active_days))
@@ -685,7 +743,7 @@ class App(tk.Tk):
             if kind=='line':
                 line=str(payload)
                 tag=('error' if any(x in line.lower() for x in ['error','traceback','api attempt','failed','连不上','无法解析'])
-                     else 'warn' if any(x in line.lower() for x in ['warning','short=','timeout']) else None)
+                     else 'warn' if any(x in line.lower() for x in ['warning','short=','timeout','recovery','paused']) else None)
                 self._log(line,tag)
                 self._parse_progress(line)
             elif kind=='done':
@@ -701,13 +759,15 @@ class App(tk.Tk):
                 if self.last_run_dir:
                     manifest_path = self.last_run_dir / 'run_manifest.json'
                     try:
+                        from shift_corpus_engine import atomic_json
                         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-                        manifest.update({'status': 'completed' if code == 0 else ('stopped' if self.stopping else 'failed'),
+                        manifest.update({'status': 'completed' if code == 0 else ('paused' if self.stopping else 'failed'),
                                          'exit_code': code, 'finished_at': datetime.now().astimezone().isoformat()})
-                        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+                        atomic_json(manifest_path, manifest)
                     except (OSError, ValueError) as exc:
                         self._log(f'Could not finalize run_manifest.json: {exc}', 'warn')
                 self.start_button.configure(state='normal')
+                self.resume_button.configure(state='normal')
                 self.stop_button.configure(state='disabled')
                 self.proc=None
             elif kind=='api':
@@ -715,13 +775,14 @@ class App(tk.Tk):
                 self.test_button.configure(state='normal')
                 ok,text=str(payload[0]),str(payload[1])
                 self._log(text,'good' if ok=='True' else 'error')
-        self.after(120,self._poll)
+        self._poll_id = self.after(120,self._poll)
 
     def _stop(self):
         if self.proc and self.proc.poll() is None:
             self.stopping=True
             self._status('stopping')
             self._log(self.t('stop_requested'),'warn')
+            self.stop_button.configure(state='disabled')
             self.proc.terminate()
 
     def _test_api(self):
@@ -771,10 +832,34 @@ class App(tk.Tk):
         except (OSError, FileNotFoundError) as exc:
             messagebox.showerror(self.t('cannot_create'), str(exc))
 
+    def destroy(self):
+        if getattr(self, '_poll_id', None) is not None:
+            try:
+                self.after_cancel(self._poll_id)
+            except tk.TclError:
+                pass
+            self._poll_id = None
+        super().destroy()
+
     def _close(self):
         if self.proc and self.proc.poll() is None:
             if not messagebox.askyesno(self.t('close_title'),self.t('close_prompt')):return
+            self.stopping = True
             self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            if self.last_run_dir:
+                try:
+                    from shift_corpus_engine import atomic_json
+                    path = self.last_run_dir / 'run_manifest.json'
+                    manifest = json.loads(path.read_text(encoding='utf-8'))
+                    manifest.update({'status': 'paused', 'finished_at': datetime.now().astimezone().isoformat(), 'exit_code': self.proc.returncode})
+                    atomic_json(path, manifest)
+                except (OSError, ValueError):
+                    pass
         self.destroy()
 
 

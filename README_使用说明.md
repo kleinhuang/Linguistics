@@ -1,9 +1,31 @@
-# ShiftCorpus GUI v1.1.1 — 跨平台版 / Cross-platform Edition
+# ShiftCorpus GUI v1.1.2 — Resumable Collection / 断点续采版
 
 **适用系统 / Supported:** macOS, Windows 10/11, Linux desktops (GNOME, KDE, etc.). **Python 3.10+** and **Tkinter** required. This is a portable **Python source app**, **not** a signed `.app`, `.exe`, or Linux binary. Internet access is needed for Arctic Shift collection.
 
-**中文：** 同一份程序可在 macOS、Windows 和 Linux 上运行，支持右上角即时切换中文 / English。抽样和清洗引擎保持原样；平台适配只调整图形界面、启动、路径及日志编码。  
-**English:** The same project works across macOS, Windows and Linux. Switch Chinese / English at the upper right. The collection engine and sampling logic are unchanged; platform changes affect launching, GUI compatibility, paths, and log encoding.
+**中文：** 同一份程序可在 macOS、Windows 和 Linux 上运行，支持右上角即时切换中文 / English。抽样和清洗规则保持不变；新版增加每日检查点与自动恢复。  
+**English:** The same project works across macOS, Windows and Linux. Switch Chinese / English at the upper right. Sampling and filtering rules are unchanged; this version adds daily checkpoints and automatic recovery.
+
+## v1.1.2 quick start — pause, resume and automatic recovery
+
+1. Fully extract the ZIP into a writable local folder. Double-click the launcher for your OS. On macOS, if Finder denies execute permission, open Terminal, type `bash ` (with a trailing space), drag `Launch_macOS.command` into the Terminal window, then press Return. To restore double-click launching, use `chmod +x ` followed by the same dragged path. Linux: `chmod +x Launch_Linux.sh`. Python 3.10+ with Tkinter is required.
+2. Set your collection parameters and click **Start collection**. Every new Start creates a separate run folder.
+3. Each completed UTC day, including a day with zero eligible comments, is committed atomically under `checkpoints/<window>/<YYYY-MM-DD>.json`. Temporary API failures retry the same request up to five times; if exhausted, the unfinished day is retried automatically after 60, 120 and 240 seconds (or longer if the service requests it). Permanent failures and exhausted recovery cycles leave a resumable incomplete run rather than skipping dates. TLS verification stays enabled.
+4. Click **Pause** at any time. Only the unfinished day may need to be collected again. You may exit the GUI or shut down the computer after the process has stopped. Do not delete or edit the run folder.
+5. Click **Resume run**, select the existing timestamped run folder (not the output root), and the app restores its original settings, seed and window selection. It skips completed days and rebuilds within-window duplicate detection from the saved samples. If post-context retrieval fails, saved comment days are not fetched again. Completed context windows are cached too.
+6. Use final TXT, CSV, JSONL and index files for analysis only when `checkpoints/completed.json` exists. Daily checkpoint JSON contains raw intermediate data, including comment metadata; do not import it as an AntConc corpus or publish it inadvertently. A completed day can still be short of its target quota; inspect the final counts and log.
+
+**Limits:** Checkpoints are available for stratified collection (the GUI's normal mode) started with v1.1.2. Older v1.1.1 runs do not have these checkpoints and cannot be resumed automatically. Computer sleep stops active networking until it wakes; this app does not keep the computer awake or run after shutdown. Archive changes can affect results for unfinished days. Do not launch the same run simultaneously in multiple app instances. The seed, quota allocation, filtering and selection rules are unchanged from v1.1.1.
+
+### v1.1.2 快速使用 — 暂停、恢复与自动重试
+
+1. 将 ZIP 完整解压到本地可写目录。双击对应系统的启动器。macOS 若提示无执行权限：打开终端，输入 `bash `（末尾空格），将 `Launch_macOS.command` 拖入终端并回车；若需恢复双击启动，在终端输入 `chmod +x ` 后拖入同一文件并回车。Linux 可执行 `chmod +x Launch_Linux.sh`。需要 Python 3.10+ 和 Tkinter。
+2. 设置采集参数后点击 **开始采集**。每次新建任务均创建独立输出文件夹。
+3. 每完成一个 UTC 日期（包括无合格评论的日期），立即原子写入 `checkpoints/<窗口>/<YYYY-MM-DD>.json`。暂时性 API 故障先对同一请求最多尝试5次；仍失败则等待60、120、240秒后自动重新采集未完成的当天（如服务端要求更长等待则遵守）。永久性错误或重试耗尽后保留任务以供恢复，不跳过失败日期，不关闭 TLS 验证。
+4. 随时点击 **暂停**。已完成日期不会丢失，未完成的当天恢复时可能需要重抓。采集进程停止后可关闭软件甚至关机；请勿删除或修改任务目录。
+5. 点击 **恢复任务**，选择之前带时间戳的任务文件夹（不是输出根目录），自动恢复原始参数、随机种子和窗口。跳过已完成日期，并用保存样本重建窗口内去重状态。帖子上下文抓取失败时不会重抓已保存评论；已完成的窗口上下文也会缓存。
+6. 只有 `checkpoints/completed.json` 存在时才将最终 TXT、CSV、JSONL、索引文件用于分析。每日检查点是原始中间数据，含评论元数据，不要导入 AntConc 或误公开。已完成日期也可能未达到目标配额，请检查最终计数和日志。
+
+**限制：** 断点续采适用于 v1.1.2 开始的按天分层采样任务（GUI 默认模式）；v1.1.1 旧任务没有检查点，不能自动恢复。电脑休眠时不会继续联网抓取，唤醒后才能继续；关机后软件不在后台运行。API 档案变化仍可能影响未完成日期的样本。不要在多个软件实例中同时打开同一任务。随机种子、配额、清洗和选样规则保持 v1.1.1 的逻辑。
 
 ## 1. 安装 / Requirements
 
@@ -26,7 +48,7 @@ On Windows, use `py -3 -m tkinter` instead.
 
 ## 2. 启动器 / Launchers
 
-- `Launch_macOS.command`: macOS desktop launcher; if needed run `bash Launch_macOS.command`.
+- `Launch_macOS.command`: macOS desktop launcher; run `bash Launch_macOS.command` from the extracted folder or restore execute permissions with `chmod +x Launch_macOS.command`.
 - `Launch_Windows.bat`: Windows launcher; picks `py -3` first, then `python`.
 - `Launch_Linux.sh`: Linux desktop launcher; run `bash Launch_Linux.sh`, or `chmod +x Launch_Linux.sh && ./Launch_Linux.sh`.
 
@@ -50,7 +72,7 @@ On Windows, use `py -3 -m tkinter` instead.
 **中文：** 先点击“测试 API 连接”，成功后先用“仅采集指定窗口”运行 `2022-05-01_2022-10-27`。日志实时显示API异常、窗口和每日采集情况。语言切换不会清除设置与日志。  
 **English:** Click **Test API connection** before collecting, then try a pilot using `2022-05-01_2022-10-27` in the optional single-window field. Logs show API errors and window/day sampling. Switching languages preserves settings and logs.
 
-**输出根目录 / Output root:** `~/Documents/ShiftCorpus_Output` if Documents exists; otherwise `~/ShiftCorpus_Output`. You can choose another root in the GUI. **每次运行都会自动创建一个全新子文件夹，不覆盖历史采集。 / Each collection automatically creates a unique run folder; earlier runs are never overwritten.**
+**输出根目录 / Output root:** `~/Documents/ShiftCorpus_Output` if Documents exists; otherwise `~/ShiftCorpus_Output`. You can choose another root in the GUI. **每次新建任务会创建全新子文件夹；恢复任务使用原文件夹。 / Each new Start creates a unique run folder; Resume reuses the original folder.**
 
 **目录命名 / Naming:** `{subreddit}_{startYYYYMMDD}-{endYYYYMMDD}_{all|single}_{runYYYYMMDD-HHMMSS}`. The date range shows the **selected window** when collecting one window, and the full configured range for all windows. Example:
 
@@ -59,6 +81,12 @@ ShiftCorpus_Output/
   politics_20220501-20261120_all_20261122-193000/
     run_manifest.json     # collection parameters, app version, status/exit code
     collection.log        # full streamed engine output / 完整采集日志
+    checkpoints/
+      settings.json       # immutable collection parameters
+      2022-05-01_2022-10-27/
+        2022-05-01.json   # completed daily sample
+        completed_window.json # cached completed window/context
+      completed.json      # created only after successful final export
     query.json            # generated on successful engine export
     README.txt
     2022-05-01_2022-10-27.txt
@@ -67,9 +95,9 @@ ShiftCorpus_Output/
     2022-05-01_2022-10-27.jsonl
 ```
 
-**中文：** 仅采集某个窗口时，文件夹名中的范围会自动改为所选窗口的日期。同一秒内重复启动会添加 `_01` 等后缀。点击“打开本次输出文件夹”可直接查看最近一次运行结果，若尚未采集则打开根目录。运行中发生错误或停止时，`run_manifest.json`、`collection.log` 仍会保留，但语料可能尚未写出；不要把不完整运行当作已完成数据。复制命令功能显示基于当前时间生成的示例输出路径，正式运行时会创建自己的唯一文件夹。
+**中文：** 仅采集某个窗口时，文件夹名中的范围会自动改为所选窗口的日期。同一秒内重复启动会添加 `_01` 等后缀。点击“打开本次输出文件夹”可直接查看最近一次运行结果，若尚未采集则打开根目录。运行中发生错误或暂停时，`run_manifest.json`、`collection.log` 和已完成的每日检查点仍会保留，但最终语料可能尚未写出；不要把不完整运行当作已完成数据。复制命令功能显示基于当前时间生成的示例输出路径，正式运行时会创建自己的唯一文件夹。
 
-**English:** Single-window runs use the selected window in the folder name. Colliding timestamps receive suffixes (`_01`, etc.). Open Latest Run Folder opens the latest run, or the root before the first run. On interruption, the manifest and log remain, but corpus export may not exist yet. The command preview shows a prospective timestamped path; clicking Start creates a unique folder for that actual run.
+**English:** Single-window runs use the selected window in the folder name. Colliding timestamps receive suffixes (`_01`, etc.). Open Latest Run Folder opens the latest run, or the root before the first run. On interruption, the manifest, log and completed daily checkpoints remain, but the final corpus export may not exist yet. The command preview shows a prospective timestamped path; clicking Start creates a unique folder for that actual run.
 
 ## 4. 网络与错误 / Networking & troubleshooting
 
@@ -82,7 +110,7 @@ User-Agent: ShiftCorpus-Research/1.0 (academic corpus collection)
 Accept: application/json
 ```
 
-**注意 / Note:** This app uses the public Arctic Shift service; availability and returned corpus size are not guaranteed. The daily sampling approach is time-stratified, not a uniform random sample of all comments. The **Stop** button may interrupt unwritten data. Do not disable TLS verification.
+**注意 / Note:** This app uses the public Arctic Shift service; availability and returned corpus size are not guaranteed. The daily sampling approach is time-stratified, not a uniform random sample of all comments. The **Pause** button may interrupt the current unfinished day; all committed days are kept. Do not disable TLS verification.
 
 
 ### SSL certificate setup / SSL证书配置
@@ -110,17 +138,26 @@ Windows: replace `python3` with `py -3`.
 **中文：** 本项目已进行静态、离线参数和跨平台逻辑模拟测试，但不能在这里实测所有系统的桌面窗口或在线API请求。  
 **English:** Static checks, offline argument tests and platform-logic simulations have been run. Desktop operation on each target OS and online API performance have **not** been verified here.
 
-## 6. 网络断线自动恢复 / Transient network recovery
+## 6. Network recovery and CLI resume / 网络恢复与命令行续采
 
-**中文：** 如果服务器在接收评论响应时断开连接（如 `ConnectionResetError: [Errno 54]` 或 `IncompleteRead`），引擎现在会针对**同一API请求**最多尝试5次，并采用有上限的递增等待。日志会显示 `API attempt 1/5`。重试耗尽时返回明确的采集错误，不会把失败页面当作空结果，也不会悄悄跳过日期。HTTP 403等非暂时性拒绝不会被反复重试。当前版本**没有跨次运行的断点续采功能**：如果采集中断，请检查现有输出文件，防止重复采集或覆盖。
+The request retry policy covers timeouts (including API error payloads), connection resets, temporary service errors and rate limiting; permanent HTTP 403 and certificate failures stop without repeated day retries. Honor `Retry-After` for 429/503. The default recovery policy is bounded: after five request attempts fail, retry the current day up to three more times with 60/120/240-second cooldowns. If exhausted, resolve the service problem and resume the same run. Never treat an API error as an empty day.
 
-**English:** If the connection is reset mid-response (`ConnectionResetError`, `IncompleteRead`, etc.), the engine retries the **same API request** up to five times with bounded exponential delays and prints `API attempt 1/5` to the log. An exhausted retry returns an explicit error instead of counting a failed page as empty or silently skipping a day. Permanent 403 responses are not retried. **Resume across application restarts is not implemented**; inspect existing output files before rerunning to avoid duplicates or overwriting.
+命令行按天采样同样会自动保存检查点。恢复时在**原命令**末尾加 `--resume`，且保持同一个 `--out` 目录及所有研究参数不变。不要用尚未生成的 `query.json`；GUI 会自动读取原始设置。日志中的 `[saved]` 表示当天已保存，`[restored]` 表示从检查点读取，`RECOVERY` 表示正在等待自动重试。
 
-**Offline regression test / 离线回归测试:**
 ```bash
-python3 -m unittest -v test_connection_recovery.py
+# Example: new run / 新任务
+python3 shift_corpus_engine.py --subreddit politics --after 2022-05-01 --before 2022-05-03 --half --period-days 3 --stratified-sample --sample-per-period 3 --seed 1 --out example_run
+# Example: resume the SAME run / 恢复同一任务
+python3 shift_corpus_engine.py --subreddit politics --after 2022-05-01 --before 2022-05-03 --half --period-days 3 --stratified-sample --sample-per-period 3 --seed 1 --out example_run --resume
 ```
 
+For CLI pause, press Ctrl+C. The already committed days are retained. A completed checkpoint run is not fetched again by `--resume`. Failed/retried requests are logged; final scanned/page counters reflect the committed successful days.
+
+**Offline regression tests / 离线回归测试:**
+```bash
+python3 -m unittest -v test_connection_recovery test_resume_checkpoint
+python3 test_pause_resume_gui.py   # requires a desktop display; Linux headless: xvfb-run -a python3 test_pause_resume_gui.py
+```
 
 ## Auto-generated window selector / 自动生成窗口选项
 

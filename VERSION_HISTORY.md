@@ -44,3 +44,5 @@ Chinese and English language switching and bilingual documentation.
 
 Initial macOS desktop GUI.
 
+
+- v1.1.2: Reliable collection, daily checkpoints, pause and resume; fixed launcher permissions. / 每日检查点、暂停恢复、启动权限修复。

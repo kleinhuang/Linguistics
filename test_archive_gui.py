@@ -41,6 +41,6 @@ print("wrote 1 texts", flush=True)
     second=app.last_run_dir
     assert folder!=second and folder.exists() and second.exists()
     app.language_choice.set('English');app._set_language();app.update()
-    assert 'v1.1.0' in app.title()
+    assert f'v{gui.VERSION}' in app.title()
     app.destroy()
 print('GUI start -> fake engine -> manifest/log -> new unique folder -> language switch OK')

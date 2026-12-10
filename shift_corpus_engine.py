@@ -22,6 +22,9 @@ import csv
 import hashlib
 import http.client
 import json
+import os
+import tempfile
+from contextlib import contextmanager
 import socket
 import random
 import re
@@ -71,9 +74,11 @@ FUNCTION_WORDS = {
 
 
 class ApiError(Exception):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, retryable: bool = False, cooldown: float = 0.0):
         super().__init__(message)
         self.status = status
+        self.retryable = retryable
+        self.cooldown = cooldown
 
 
 def exclusive_before(date_str: str) -> str:
@@ -253,6 +258,30 @@ def retry_pause(attempt: int, rate_limit_delay: float = 0.0) -> None:
     time.sleep(max(rate_limit_delay, min(12.0, 1.2 * 2 ** attempt)))
 
 
+def transient_transport(exc: Exception) -> bool:
+    # A broken trust chain is a configuration error, not a network outage.
+    reason = getattr(exc, "reason", exc)
+    return "CERTIFICATE_VERIFY_FAILED" not in str(reason) and "certificate verify failed" not in str(reason).lower()
+
+
+def retryable_http(status: int, detail: str = "") -> bool:
+    return status in {408, 429, 500, 502, 503, 504} or (status == 422 and any(t in detail.lower() for t in ("timeout", "timed out", "超时")))
+
+
+def retry_after(exc, delay: float) -> float:
+    # Honor numeric or HTTP-date Retry-After when supplied, and avoid hammering 429 responses.
+    from email.utils import parsedate_to_datetime
+    value = exc.headers.get("Retry-After", "") if exc.headers else ""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        try:
+            seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            seconds = 0
+    return max(15.0, delay, seconds)
+
+
 def fetch_page(params: list[tuple[str, str]], delay_on_limit: float) -> list[dict]:
     url = API + "?" + urllib.parse.urlencode(params)
     last = "Arctic Shift 没有返回结果"
@@ -269,28 +298,32 @@ def fetch_page(params: list[tuple[str, str]], delay_on_limit: float) -> list[dic
             except json.JSONDecodeError:
                 message = detail or f"HTTP {exc.code}"
             message = friendly(message, exc.code)
-            retry = exc.code in {408, 422, 429, 500, 502, 503, 504} and attempt < 4
-            if not retry:
-                raise ApiError(message, exc.code) from exc
+            retryable = retryable_http(exc.code, detail)
+            cooldown = retry_after(exc, delay_on_limit) if exc.code in {429, 503} else 0.0
+            if not retryable or attempt == 4:
+                raise ApiError(message, exc.code, retryable, cooldown) from exc
             last = message
-            retry_pause(attempt, delay_on_limit if exc.code == 429 else 0.0)
+            print(f"  API attempt {attempt + 1}/5: HTTP {exc.code}; retrying", file=sys.stderr)
+            retry_pause(attempt, cooldown)
             continue
         except TRANSIENT_TRANSPORT_ERRORS as exc:
             # Preserve the underlying cause: DNS, SSL, proxy, timeouts, or invalid JSON.
             last = f"Arctic Shift 请求失败 ({type(exc).__name__}): {exc}"
             print(f"  API attempt {attempt + 1}/5: {last}", file=sys.stderr)
-            if attempt < 4:
+            if transient_transport(exc) and attempt < 4:
                 retry_pause(attempt)
                 continue
-            raise ApiError(last) from exc
+            raise ApiError(last, retryable=transient_transport(exc)) from exc
         if not isinstance(payload, dict):
             raise ApiError("返回格式无法识别")
         if payload.get("error"):
             message = friendly(str(payload["error"]), None)
-            if "超时" in message or attempt == 4:
-                raise ApiError(message)
+            temporary = any(t in message.lower() for t in ("超时", "timeout", "timed out", "temporarily unavailable", "限流"))
+            if not temporary or attempt == 4:
+                raise ApiError(message, retryable=temporary)
             last = message
-            retry_pause(attempt)
+            print(f"  API attempt {attempt + 1}/5: {message}; retrying", file=sys.stderr)
+            retry_pause(attempt, 15.0 if "限流" in message else 0.0)
             continue
         data = payload.get("data")
         if not isinstance(data, list):
@@ -670,17 +703,26 @@ def fetch_post_batch(ids: list[str], delay_on_limit: float) -> list[dict]:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             message = friendly(detail[:180], exc.code)
-            if exc.code not in {408, 422, 429, 500, 502, 503, 504} or attempt == 4:
-                raise ApiError(message, exc.code) from exc
+            temporary = retryable_http(exc.code, detail)
+            cooldown = retry_after(exc, delay_on_limit) if exc.code in {429, 503} else 0.0
+            if not temporary or attempt == 4:
+                raise ApiError(message, exc.code, temporary, cooldown) from exc
             last = message
-            retry_pause(attempt, delay_on_limit if exc.code == 429 else 0.0)
+            retry_pause(attempt, cooldown)
             continue
         except TRANSIENT_TRANSPORT_ERRORS as exc:
             print(f"  post API attempt {attempt + 1}/5: {type(exc).__name__}: {exc}", file=sys.stderr)
-            if attempt == 4:
-                raise ApiError(f"Arctic Shift 帖子请求连续失败: {type(exc).__name__}: {exc}") from exc
+            if attempt == 4 or not transient_transport(exc):
+                raise ApiError(f"Arctic Shift 帖子请求连续失败: {type(exc).__name__}: {exc}", retryable=transient_transport(exc)) from exc
             retry_pause(attempt)
             continue
+        if isinstance(payload, dict) and payload.get("error"):
+            message = friendly(str(payload["error"]), None)
+            temporary = any(t in message.lower() for t in ("超时", "timeout", "timed out", "temporarily unavailable", "限流"))
+            if temporary and attempt < 4:
+                retry_pause(attempt, 15.0 if "限流" in message else 0.0)
+                continue
+            raise ApiError(message, retryable=temporary)
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, list):
             raise ApiError("返回里没有帖子列表")
@@ -945,6 +987,7 @@ def readme(record: dict) -> str:
         "The matching .index.txt contains metadata such as timestamps, comment depth, and flair.",
         "CSV and JSONL preserve one record per document with its ID, even if the body contains blank lines.",
         "Post titles can be retained as context without adding post bodies to the word-frequency corpus.",
+        "For v1.1.2 checkpointed runs, checkpoints/ contains raw saved days; do not import it into AntConc. Use the final exports only after checkpoints/completed.json exists.",
         "Depth 0 means a post; depth 1 means a top-level comment. Depth may be blank when the parent is absent.",
         "Create a separate AntConc corpus for each main .txt file when comparing time windows.",
     ]
@@ -991,6 +1034,7 @@ def readme(record: dict) -> str:
         "同名 .index.txt 保存时间、评论层级及 flair 等元数据。",
         "CSV 和 JSONL 逐条保存文本与 ID，即使正文包含空行也能准确对应。",
         "帖子标题可作为上下文保留，而不必将帖子正文计入词频语料。",
+        "v1.1.2 断点续采任务的 checkpoints/ 保存原始每日样本，不要导入 AntConc。应在 checkpoints/completed.json 出现后使用最终导出文件。",
         "层级 0 表示帖子，层级 1 表示顶层评论；父评论缺失时层级可能留空。",
         "按时间窗口比较时，建议在 AntConc 中为每个主要 .txt 文件单独建立语料库。",
     ]
@@ -1180,6 +1224,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--max-pages", type=int, default=400)
     parser.add_argument("--delay", type=float, default=0.35)
     parser.add_argument("--out", default="shift-corpus")
+    parser.add_argument("--resume", action="store_true", help="Resume a v1.1.2 stratified run in the same output folder")
     args = parser.parse_args(argv)
     if args.from_json:
         load_json_args(Path(args.from_json), args)
@@ -1223,6 +1268,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         raise SystemExit("正文关键词必须同时指定版块、作者、帖子、父评论，或加上 --top-level。")
     if not args.body and not has_anchor:
         raise SystemExit("请至少指定版块、作者、帖子或父评论。")
+    if args.resume and not args.stratified_sample:
+        raise SystemExit("--resume requires --stratified-sample")
     return args
 
 
@@ -1318,7 +1365,7 @@ def draw_comment(
     dup_exact: set[str],
     dup_prefix: set[str],
     tally: dict[str, int],
-) -> tuple[dict | None, str | None]:
+) -> tuple[dict | None, ApiError | None]:
     """One page after `moment`; up to two further pages if filters leave nothing."""
     subs = args.subreddits or [""]
     for subreddit in subs:
@@ -1329,7 +1376,7 @@ def draw_comment(
             try:
                 batch = fetch_page(sample_params(args, subreddit, cursor, day_end), max(args.delay, 1))
             except ApiError as exc:
-                return None, str(exc)
+                return None, exc
             tally["pages"] += 1
             tally["scanned"] += len(batch)
             if not batch:
@@ -1360,62 +1407,176 @@ def draw_comment(
     return None, None
 
 
+# Checkpoints contain raw selected comments, not final analysis exports.
+# Each completed day is committed atomically, including days with no eligible results.
+CHECKPOINT_VERSION = 1
+RECOVERY_DELAYS = (60, 120, 240)
+
+
+def atomic_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".pending-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+        if os.name != "nt":
+            try:
+                dfd = os.open(path.parent, os.O_RDONLY)
+                try: os.fsync(dfd)
+                finally: os.close(dfd)
+            except OSError:
+                pass
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+@contextmanager
+def run_lock(out: Path):
+    """OS-held lock is released on normal exit, crash, or pause."""
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / ".collection.lock").open("a+b") as stream:
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("This run is already active in another process / 此任务正在其他进程运行") from exc
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def prepare_checkpoint(args: argparse.Namespace) -> Path:
+    root = Path(args.out) / "checkpoints"
+    meta = root / "settings.json"
+    # Reject changed seed, range, filters, quota, window selection or output format.
+    settings = {k: v for k, v in vars(args).items() if k not in {"out", "resume", "from_json", "subreddit"} and not k.startswith("_")}
+    expected = {"schema": CHECKPOINT_VERSION, "engine_version": "1.1.2", "settings": settings}
+    if args.resume:
+        if not meta.is_file():
+            raise RuntimeError("No v1.1.2 checkpoint found / 未找到可恢复的 v1.1.2 检查点")
+        if json.loads(meta.read_text(encoding="utf-8")) != expected:
+            raise RuntimeError("Checkpoint settings differ; restore the original parameters / 恢复参数与原任务不一致")
+    else:
+        if meta.exists() or any(Path(args.out).glob("*.jsonl")) or (Path(args.out) / "query.json").exists():
+            raise RuntimeError("Output already contains a run. Use --resume or a new folder / 请恢复原任务或选择新目录")
+        atomic_json(meta, expected)
+    return root
+
+
+def restore_seen(rows, args, seen, dup_exact, dup_prefix):
+    for comment in rows:
+        seen.add(comment["id"])
+        if args.near_dup:
+            exact, prefix = text_fingerprint(comment["body"])
+            remember_duplicate(exact, prefix, dup_exact, dup_prefix)
+
+
+def recover_call(operation, label):
+    """Retry temporary failures after a cooling-off period; never mark failures as empty days."""
+    for cycle in range(len(RECOVERY_DELAYS) + 1):
+        try:
+            return operation()
+        except ApiError as exc:
+            if not exc.retryable or cycle == len(RECOVERY_DELAYS):
+                raise
+            delay = max(RECOVERY_DELAYS[cycle], exc.cooldown)
+            print(f"  RECOVERY {label}: {exc}; retrying in {delay}s ({cycle+1}/{len(RECOVERY_DELAYS)}). Completed days are saved.", file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str) -> tuple[list[dict], dict]:
     days = each_day(start, end)
     if not days:
         return [], {"scanned": 0, "pages": 0, "warning": None, "error": "没有可抽的日期。", "sampleTarget": 0, "sampleKept": 0}
     quotas = day_quotas(days, args.sample_per_period, f"{args.seed}:{period_id}:quota")
-    print(
-        f"sample {period_id} seed={args.seed} days={len(days)} target={args.sample_per_period}",
-        file=sys.stderr,
-    )
+    print(f"sample {period_id} seed={args.seed} days={len(days)} target={args.sample_per_period}", file=sys.stderr)
+    root = getattr(args, "_checkpoint_root", None)
+    folder = root / period_id if root is not None else None
     rows: list[dict] = []
     seen: set[str] = set()
     dup_exact: set[str] = set()
     dup_prefix: set[str] = set()
     tally = {"scanned": 0, "pages": 0}
     error = None
+    missing_seen = False
     for day in days:
         quota = quotas[day]
-        if quota <= 0:
-            print(f"  {day} quota=0 kept=0", file=sys.stderr)
+        path = folder / f"{day}.json" if folder is not None else None
+        if path is not None and path.is_file():
+            if missing_seen:
+                raise RuntimeError(f"Checkpoint sequence has a missing earlier day: {day}")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if saved.get("day") != day or saved.get("quota") != quota or saved.get("period") != period_id:
+                raise RuntimeError(f"Invalid checkpoint: {path}")
+            day_rows = saved["rows"]
+            if len(day_rows) > quota or any(r["id"] in seen or r.get("group") != period_id for r in day_rows):
+                raise RuntimeError(f"Invalid or duplicate checkpoint records: {path}")
+            restore_seen(day_rows, args, seen, dup_exact, dup_prefix)
+            rows.extend(day_rows)
+            for key in tally: tally[key] += saved["tally"][key]
+            print(f"  {day} quota={quota} kept={len(day_rows)} [restored]", file=sys.stderr)
             continue
-        rng = random.Random(f"{args.seed}:{period_id}:{day}")
-        kept = 0
-        day_start = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
-        for index in range(quota):
-            moment, day_end = slot_moment(day, index, quota, rng)
-            comment, draw_error = draw_comment(
-                args, moment, day_start, day_end, rng, seen, dup_exact, dup_prefix, tally
-            )
-            if draw_error:
-                error = draw_error
-                break
-            if comment:
-                comment["group"] = period_id
-                rows.append(comment)
-                kept += 1
-        print(f"  {day} quota={quota} kept={kept}", file=sys.stderr)
-        if error:
+        # Missing earlier days are normal only when all subsequent days are missing too.
+        if not missing_seen and folder is not None:
+            later = [d for d in days if d > day and (folder / f"{d}.json").exists()]
+            if later:
+                raise RuntimeError(f"Checkpoint missing {day}; refusing to change deduplication history")
+        missing_seen = True
+        def collect_day():
+            # Work on copies: an interrupted/failed day never commits a partial quota.
+            day_seen, day_exact, day_prefix = seen.copy(), dup_exact.copy(), dup_prefix.copy()
+            day_tally = tally.copy()
+            day_rows = []
+            rng = random.Random(f"{args.seed}:{period_id}:{day}")
+            day_start = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+            for index in range(quota):
+                moment, day_end = slot_moment(day, index, quota, rng)
+                comment, draw_error = draw_comment(args, moment, day_start, day_end, rng, day_seen, day_exact, day_prefix, day_tally)
+                if draw_error:
+                    raise draw_error if isinstance(draw_error, ApiError) else ApiError(str(draw_error))
+                if comment:
+                    comment["group"] = period_id
+                    day_rows.append(comment)
+            return day_rows, day_seen, day_exact, day_prefix, day_tally
+        try:
+            day_rows, new_seen, new_exact, new_prefix, new_tally = recover_call(collect_day, day)
+        except ApiError as exc:
+            error = str(exc)
+            print(f"  PAUSED at {day}: {error}. Resume this run after the service recovers.", file=sys.stderr)
             break
-    print(
-        f"  comments target={args.sample_per_period} kept={len(rows)} short={args.sample_per_period - len(rows)} pages={tally['pages']}",
-        file=sys.stderr,
-    )
-    return rows, {
-        "scanned": tally["scanned"],
-        "pages": tally["pages"],
-        "warning": None,
-        "error": error,
-        "sampleTarget": args.sample_per_period,
-        "sampleKept": len(rows),
-    }
+        if path is not None:
+            atomic_json(path, {"day": day, "period": period_id, "quota": quota, "rows": day_rows,
+                              "tally": {key: new_tally[key] - tally[key] for key in tally},
+                              "saved_at_utc": datetime.now(timezone.utc).isoformat()})
+        rows.extend(day_rows)
+        seen, dup_exact, dup_prefix, tally = new_seen, new_exact, new_prefix, new_tally
+        print(f"  {day} quota={quota} kept={len(day_rows)} [saved]", file=sys.stderr, flush=True)
+    print(f"  comments target={args.sample_per_period} kept={len(rows)} short={args.sample_per_period - len(rows)} pages={tally['pages']}", file=sys.stderr)
+    return rows, {**tally, "warning": None, "error": error, "sampleTarget": args.sample_per_period, "sampleKept": len(rows)}
 
 
 def attach_or_depth(rows: list[dict], args: argparse.Namespace, stats: dict) -> list[dict]:
     if args.with_posts and rows:
         try:
-            return attach_posts(rows, args)
+            return recover_call(lambda: attach_posts([dict(r) for r in rows], args), "parent post context")
         except ApiError as exc:
             stats["error"] = str(exc)
             return rows
@@ -1459,7 +1620,21 @@ def gather(args: argparse.Namespace) -> tuple[list[dict], dict]:
                 "scanned": stats.get("scanned"), "pages": stats.get("pages"),
                 "error": stats.get("error")
             })
-            rows = attach_or_depth(rows, local, stats)
+            if not stats["error"]:
+                root = getattr(args, "_checkpoint_root", None)
+                cache = root / period_id / "completed_window.json" if root is not None else None
+                if cache is not None and cache.is_file():
+                    saved = json.loads(cache.read_text(encoding="utf-8"))
+                    if saved.get("comment_ids") != [r["id"] for r in rows]:
+                        raise RuntimeError(f"Window cache does not match daily checkpoints: {period_id}")
+                    rows = saved["rows"]
+                    print(f"  {period_id} parent context restored", file=sys.stderr)
+                else:
+                    ids = [r["id"] for r in rows]
+                    rows = attach_or_depth(rows, local, stats)
+                    if cache is not None and not stats["error"]:
+                        atomic_json(cache, {"comment_ids": ids, "rows": rows})
+            window_stats[-1]["error"] = stats["error"]
             all_rows.extend(rows)
             scanned += stats["scanned"]
             pages += stats["pages"]
@@ -1512,15 +1687,24 @@ def gather(args: argparse.Namespace) -> tuple[list[dict], dict]:
     return rows, stats
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+def run_collection(args: argparse.Namespace) -> int:
     retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows, stats = gather(args)
+    # A failed resumable run must not masquerade as a complete analysis corpus.
+    if stats["error"] and args.stratified_sample:
+        print(f"Collection incomplete: {stats['error']}. Checkpoints retained; use --resume with the same output folder and parameters.", file=sys.stderr)
+        return 2
     record = build_record(args, rows, stats, retrieved)
+    record["collectorVersion"] = "1.1.2"
+    if args.stratified_sample:
+        record["checkpointSchema"] = CHECKPOINT_VERSION
+        record["result"]["checkpointedRun"] = True
     if not rows:
         print(stats["error"] or stats["warning"] or "没有符合条件的评论。", file=sys.stderr)
         return 1
     write_outputs(rows, Path(args.out), record, args.flatten, not args.keep_order)
+    if args.stratified_sample:
+        atomic_json(Path(args.out) / "checkpoints" / "completed.json", {"completed_at_utc": retrieved, "comments": record["result"]["comments"]})
     print(f"wrote {len(rows)} texts -> {args.out}", file=sys.stderr)
     if stats["error"]:
         print(stats["error"], file=sys.stderr)
@@ -1528,6 +1712,22 @@ def main(argv: list[str] | None = None) -> int:
     if stats["warning"]:
         print(stats["warning"], file=sys.stderr)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if not args.stratified_sample:
+        return run_collection(args)
+    try:
+        with run_lock(Path(args.out)):
+            args._checkpoint_root = prepare_checkpoint(args)
+            if (args._checkpoint_root / "completed.json").exists():
+                print("This run is already complete / 此任务已完成", file=sys.stderr)
+                return 0
+            return run_collection(args)
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        print(f"Checkpoint error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
