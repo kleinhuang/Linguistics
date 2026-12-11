@@ -14,10 +14,12 @@ The following versions reconstruct development chronology from archived snapshot
 | v1.0.0 | Stable | First stable baseline |
 | v1.1.0 | Stable | Automatic per-run output archiving |
 | v1.1.1 | Stable | English-first, Chinese-second output README |
+| v1.1.2 | Stable | Daily checkpoints and resumable collection |
+| v1.2.0 | Stable | Dual-source collection and provenance in the desktop GUI |
 
 ## Publishing note
 
-The GitHub repository currently contains version documentation, but not all historic Git tags, complete source files, and downloadable Release ZIP attachments. To preserve the original development snapshots, push the separately prepared local Git publishing kit rather than regenerating past releases from the current source.
+The application source is maintained on `shiftcorpus-history`. Published snapshots are listed in [GitHub Releases](https://github.com/kleinhuang/Linguistics/releases).
 
 ---
 
@@ -35,5 +37,7 @@ The GitHub repository currently contains version documentation, but not all hist
 | v1.0.0 | 正式版 | 首个正式基准版本 |
 | v1.1.0 | 正式版 | 采集输出自动归档 |
 | v1.1.1 | 正式版 | 输出说明文件中英双语 |
+| v1.1.2 | 正式版 | 每日检查点与断点恢复 |
+| v1.2.0 | 正式版 | 双源图形界面与逐条来源索引 |
 
-**发布说明：** GitHub仓库当前已包含版本文档，但尚未上传全部历史Git标签、程序源文件及Release ZIP。为保留真实历史版本，应使用此前制作的本地Git发布包继续同步。
+程序源码位于 `shiftcorpus-history`，已发布的版本见 [GitHub Releases](https://github.com/kleinhuang/Linguistics/releases)。

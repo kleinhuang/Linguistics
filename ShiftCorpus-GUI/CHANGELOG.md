@@ -4,6 +4,13 @@
 
 > Alpha/Beta/RC labels were assigned retrospectively to archived development snapshots. The original app windows did not necessarily display these numbers.
 
+### v1.2.0 — Dual-source desktop collector
+
+- Added Arctic Shift as the default archive with on-demand PullPush fallback for eligible dates.
+- Uses 90-day UTC windows, one seeded query point per day, and a target of up to 270 comments per full window.
+- The bilingual desktop interface supports window selection, progress and logs, pause, resume, and offline re-export.
+- Exports per-comment archive and API provenance in the index and reports actual coverage.
+
 ### v1.1.1 — Bilingual output README
 - Generated a README.txt for each output folder, English first and Chinese second.
 - Documented collection parameters, output files, counts, and warnings in both languages.
@@ -49,6 +56,13 @@
 ## 中文
 
 > Alpha、Beta、RC版本号是根据历史开发快照追溯整理的；早期界面显示的版本号不一定与归档标签相同。
+
+### v1.2.0 — 双源图形界面
+
+- 默认优先 Arctic Shift，符合条件的缺额日期由 PullPush 补抓。
+- 按 UTC 划分 90 天窗口，每天用随机种子确定一个查询起点，每个完整窗口目标 270 条。
+- 中英文界面支持选择窗口、查看进度和日志、暂停、恢复和离线重导出。
+- 索引逐条记录来源档案和 API，采集报告记录实际覆盖情况。
 
 ### v1.1.1 — 输出README双语化
 - 每次采集的README.txt改为英文在上、中文在下。

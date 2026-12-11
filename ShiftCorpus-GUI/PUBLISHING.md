@@ -1,45 +1,12 @@
-# Publishing status / 发布状态
+# Publishing / 发布说明
 
-## English
+`main` documents ShiftCorpus in the Linguistics repository. The application source and release history live on `shiftcorpus-history`.
 
-This project lives inside the multi-project repository `kleinhuang/Linguistics`.
+For v1.2.0, the source commit is tagged `v1.2.0` and the release is created directly on GitHub. GitHub generates the source ZIP and tarball from the tag.
 
-**Already published to `main`:**
-- `ShiftCorpus-GUI/README.md`
-- `ShiftCorpus-GUI/CHANGELOG.md`
-- `ShiftCorpus-GUI/VERSION_HISTORY.md`
-- This publishing note.
+`main` 保存 ShiftCorpus 的项目说明。`shiftcorpus-history` 保存程序源码和发布历史。
 
-**Not yet published:** complete Python source history, ten version tags and downloadable ZIP release packages.
+v1.2.0 通过源码提交和 Git 标签直接发布。GitHub 根据标签生成源码 ZIP 和 tarball。
 
-A separate publishing kit was prepared for the project. To publish the archived program without replacing the repository's `main`, run:
-
-```bash
-brew install gh                 # macOS, if needed
-gh auth login
-bash publish_to_existing_linguistics.sh kleinhuang/Linguistics
-```
-
-The script creates the separate `shiftcorpus-history` branch, pushes prefixed tags such as `shiftcorpus-v1.1.1`, and creates ten bilingual GitHub Releases. It does not force-push or overwrite `main`.
-
-> Verify that the branch, tags, and Releases actually appear before marking publication complete. Do not upload raw research corpora or local credentials to this public repository.
-
----
-
-## 中文
-
-该项目位于多项目仓库 `kleinhuang/Linguistics`。
-
-**已经上传到 `main`：** `ShiftCorpus-GUI/` 内的双语README、CHANGELOG、版本历史和本发布说明。
-
-**尚未上传：** 完整Python代码历史、十个正式Git标签和可下载ZIP Release附件。
-
-为了不覆盖已有 `main` 分支，可以在Mac终端安装GitHub CLI，执行 `gh auth login` 后，在此前准备的发布包目录运行：
-
-```bash
-bash publish_to_existing_linguistics.sh kleinhuang/Linguistics
-```
-
-脚本将代码发布到独立的 `shiftcorpus-history` 分支，并用 `shiftcorpus-v1.1.1` 等标签建立十个双语Release。不会强制推送覆盖 `main`。
-
-**注意：** 必须确认远端实际存在代码、标签及Release后，才能称为完整发布。公开仓库中不要上传原始研究数据、密钥或个人文件。
+- [v1.2.0 release / 发布页](https://github.com/kleinhuang/Linguistics/releases/tag/v1.2.0)
+- [Application source / 程序源码](https://github.com/kleinhuang/Linguistics/tree/shiftcorpus-history)

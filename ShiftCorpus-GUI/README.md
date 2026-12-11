@@ -1,67 +1,31 @@
-# ShiftCorpus GUI
+# ShiftCorpus GUI v1.2.0
 
-A bilingual, cross-platform desktop application for collecting and sampling Reddit comments via the Arctic Shift API.
+ShiftCorpus GUI is a bilingual desktop app for sampling Reddit comments. The dual-source collector queries Arctic Shift first and uses PullPush for eligible dates with missing samples.
 
-**Latest archived version:** v1.1.1  
-**Platforms:** macOS / Windows / Linux  
-**Languages:** English / 中文
+- Choose a date range, a 90-day window, and a random seed. Each full window targets 270 comments from `r/politics`.
+- Monitor progress, pause a run, resume it, or regenerate exports from saved candidates.
+- Export TXT, CSV, JSONL, and a per-comment index with the source archive and API endpoint. The collection report records actual counts and days below quota.
 
-## Features
+## Run the app
 
-- Date-range and subreddit configuration
-- Time-stratified sampling with a selectable computed window
-- Automatic output archiving and run metadata
-- AntConc-compatible corpus exports, CSV, JSONL, index files
-- API diagnostics and retries for transient failures
-- English/Chinese interface and bilingual output README
+Open the [v1.2.0 release](https://github.com/kleinhuang/Linguistics/releases/tag/v1.2.0) and download GitHub's **Source code (zip)**. Extract the archive and use the launcher in the extracted folder. Python 3.10+ with Tkinter is required.
 
-## Installation
+| Platform | Start |
+| --- | --- |
+| macOS | Double-click `Launch_macOS.command` or run `bash Launch_macOS.command` |
+| Windows | Double-click `Launch_Windows.bat` |
+| Linux | Run `./Launch_Linux.sh` |
 
-Python 3.10+ with Tkinter is required. The full source and historical distribution bundles are maintained in the separate [publishing kit](../PUBLISHING.md) until the versioned source snapshots have been uploaded.
+If you use Git, clone the same version with `git clone --branch v1.2.0 https://github.com/kleinhuang/Linguistics.git ShiftCorpus`. The GUI also starts with `python3 shift_corpus_dual_gui.py` from the source folder.
 
-Once the full program files are present:
+## 中文
 
-```bash
-python3 shift_corpus_gui.py
-```
+ShiftCorpus GUI 是一个中英文双语桌面工具。双源版默认先向 Arctic Shift 查询，在符合条件的缺额日期用 PullPush 补抓。
 
-Use `Launch_macOS.command`, `Launch_Windows.bat`, or `Launch_Linux.sh` where available.
+- 选择起止日期、采集窗口和随机种子。每个完整窗口为 90 天，目标为 270 条 `r/politics` 评论。
+- 界面支持查看进度、暂停、恢复和离线重导出。
+- 每个窗口导出 TXT、CSV、JSONL 和逐条来源索引。采集报告记录实际导出数量和缺额。
 
-## Versions
+打开 [v1.2.0 发布页](https://github.com/kleinhuang/Linguistics/releases/tag/v1.2.0)，点击 **Source code (zip)**。在 Mac 上解压后，双击 `Launch_macOS.command`。需要 Python 3.10 或更新版本及 Tkinter。
 
-See [CHANGELOG.md](CHANGELOG.md) and [VERSION_HISTORY.md](VERSION_HISTORY.md). Alpha/Beta/RC labels were applied retrospectively to archived development snapshots.
-
-**Publication status:** The repository documentation is published; historical source snapshots and binary release packages are not yet uploaded. Do not mistake this page for a complete runnable distribution.
-
----
-
-# ShiftCorpus GUI（中文）
-
-ShiftCorpus GUI 是一款支持中文与英文的跨平台桌面工具，使用 Arctic Shift API 采集和抽样 Reddit 评论语料。
-
-**最新归档版本：** v1.1.1  
-**平台：** macOS / Windows / Linux  
-**语言：** 中文 / English
-
-## 功能
-
-- 设置 Subreddit、日期范围和采样参数
-- 自动生成时间窗口并选择指定窗口
-- 每次采集自动归档，保存运行参数和日志
-- 导出 AntConc TXT、CSV、JSONL 与索引文件
-- API诊断、临时网络故障重试
-- 中英文界面、输出README双语说明
-
-## 使用
-
-需要 Python 3.10+ 和 Tkinter。完整代码上传后，在程序目录运行：
-
-```bash
-python3 shift_corpus_gui.py
-```
-
-也可以使用不同系统对应的启动脚本。
-
-版本记录见 [CHANGELOG.md](CHANGELOG.md) 和 [VERSION_HISTORY.md](VERSION_HISTORY.md)。
-
-**发布状态：** 当前已发布说明文档，历史源代码和ZIP发行包尚未全部上传，所以暂时不能把此目录视为完整可运行版本。
+更多记录见 [更新日志](CHANGELOG.md)、[版本历史](VERSION_HISTORY.md)和[发布说明](PUBLISHING.md)。
