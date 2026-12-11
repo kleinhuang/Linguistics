@@ -23,7 +23,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 
-VERSION = "1.1.2"
+VERSION = "1.1.4"
 ROOT = Path(__file__).resolve().parent
 ENGINE = ROOT / "shift_corpus_engine.py"
 API_TEST_URL = "https://arctic-shift.photon-reddit.com/api/comments/search?subreddit=politics&limit=1"
@@ -109,7 +109,7 @@ ERROR_EN = {
 # UI strings only; subprocess output remains verbatim for reproducibility.
 I18N = {
     'zh': {
-        'window_title': 'ShiftCorpus GUI v1.1.2 · Reddit 语料采集器',
+        'window_title': 'ShiftCorpus GUI v1.1.4 · Reddit 语料采集器',
         'subtitle': 'Arctic Shift 研究语料采集 · 可视化参数、连接诊断和实时进度',
         'language': '语言 / Language', 'range': '采集范围与抽样', 'filters': '清洗与输出',
         'subreddit': 'Subreddit', 'seed': '随机种子 Seed', 'after': '开始日期（含）',
@@ -139,7 +139,7 @@ I18N = {
         'completed': '完成', 'finished': '采集完成。请检查输出文件夹。',
         'stopped': '已暂停', 'stopped_msg': '已暂停。已完成日期已保存；使用恢复任务继续。',
         'failed': '失败（退出码 {code}）', 'failed_msg': '任务未完成；已保存日期。请查看错误，修复后使用恢复任务。',
-        'stopping': '正在暂停', 'stop_requested': '正在暂停；未完成的当天将在恢复时重新采集…',
+        'stopping': '正在暂停', 'stop_requested': '正在暂停；恢复时继续最近保存的抽样进度…',
         'api_testing': 'API 诊断：正在连接 Arctic Shift…',
         'api_ok': 'API 连接成功：HTTP {status}{detail}',
         'valid_json': '；收到有效 JSON', 'bad_json_structure': '；收到响应，但 JSON 结构异常',
@@ -150,7 +150,7 @@ I18N = {
         'argument_error': '输入参数无效：{error}',
     },
     'en': {
-        'window_title': 'ShiftCorpus GUI v1.1.2 · Reddit Corpus Collector',
+        'window_title': 'ShiftCorpus GUI v1.1.4 · Reddit Corpus Collector',
         'subtitle': 'Arctic Shift research collector · Settings, connection diagnostics, and live progress',
         'language': 'Language / 语言', 'range': 'Collection & sampling', 'filters': 'Filters & export',
         'subreddit': 'Subreddit', 'seed': 'Random seed', 'after': 'Start date (inclusive)',
@@ -180,7 +180,7 @@ I18N = {
         'completed': 'Complete', 'finished': 'Collection finished. Check the output folder.',
         'stopped': 'Paused', 'stopped_msg': 'Paused. Completed days are saved; use Resume run to continue.',
         'failed': 'Failed (exit code {code})', 'failed_msg': 'Collection incomplete; saved days remain. Check the error, then resume.',
-        'stopping': 'Pausing', 'stop_requested': 'Pausing; the unfinished day will be retried on resume…',
+        'stopping': 'Pausing', 'stop_requested': 'Pausing; the run will resume from the last saved draw…',
         'api_testing': 'API diagnostic: connecting to Arctic Shift…',
         'api_ok': 'API connection successful: HTTP {status}{detail}',
         'valid_json': '; valid JSON received', 'bad_json_structure': '; unusual JSON structure',
@@ -269,6 +269,12 @@ def make_command(v: dict[str, object], engine: Path = ENGINE) -> list[str]:
     ]:
         if v.get(key):
             cmd.append(flag)
+    try:
+        hours = float(v.get('auto_wait_hours', '6'))
+        if not 0 <= hours <= 24: raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError('Auto recovery wait must be 0–24 hours / 自动等待须为0–24小时')
+    cmd.extend(['--auto-wait-hours', str(hours)])
     only = str(v.get('only_period') or '').strip()
     if only:
         # Must correspond to the window's ID, e.g. 2022-05-01_2022-10-27.
@@ -280,6 +286,8 @@ def make_command(v: dict[str, object], engine: Path = ENGINE) -> list[str]:
 
 
 class App(tk.Tk):
+    version = VERSION
+
     def __init__(self):
         super().__init__()
         self.language = tk.StringVar(value='zh')
@@ -338,6 +346,7 @@ class App(tk.Tk):
         self.start_button.configure(state='disabled' if running else 'normal')
         self.stop_button.configure(state='normal' if running else 'disabled')
         self.resume_button.configure(state='disabled' if running else 'normal')
+        self.context_button.configure(state='disabled' if running else 'normal')
         self.test_button.configure(state='disabled' if self.test_busy else 'normal')
         self.status.set(self.t(old_status, **getattr(self, 'status_args', {})) if old_status in I18N[self.language.get()] else old_status)
         if self.current_window.get() not in (I18N['zh']['not_started'], I18N['en']['not_started']):
@@ -378,7 +387,7 @@ class App(tk.Tk):
     def _variables(self):
         defaults = dict(subreddit='politics', after='2022-05-01', before='2026-11-20',
                         period_days='180', sample_per_period='180', seed='1', min_words='5',
-                        partial_policy='proportional', only_period='',
+                        partial_policy='proportional', only_period='', auto_wait_hours='6',
                         out=str(user_output_dir()))
         self.vars: dict[str, tk.Variable] = {k: tk.StringVar(value=v) for k,v in defaults.items()}
         self.window_choice = tk.StringVar(value='')
@@ -391,6 +400,7 @@ class App(tk.Tk):
         self.summary = tk.StringVar(value='')
         self.current_window = tk.StringVar(value=self.t('not_started'))
         self.progress_label = tk.StringVar(value='—')
+        self.network_label = tk.StringVar(value='—')
 
     def _layout(self):
         outer = ttk.Frame(self, padding=(28, 22, 28, 18))
@@ -433,6 +443,8 @@ class App(tk.Tk):
         self.stop_button.pack(side='left', padx=6)
         self.resume_button = ttk.Button(actions, text=self.t('resume'), command=self._resume)
         self.resume_button.pack(side='left', padx=(0, 6))
+        self.context_button = ttk.Button(actions, text='补全帖子' if self.language.get()=='zh' else 'Fetch post context', command=lambda:self._resume(context_only=True))
+        self.context_button.pack(side='left',padx=(0,6))
         self.test_button = ttk.Button(actions, text=self.t('test'), command=self._test_api)
         self.test_button.pack(side='left', padx=(2, 8))
         ttk.Button(actions, text=self.t('open_folder'), command=self._open_folder).pack(side='left')
@@ -445,6 +457,7 @@ class App(tk.Tk):
         status_row.pack(fill='x', pady=(5, 5))
         ttk.Label(status_row, textvariable=self.current_window, style='Muted.TLabel').pack(side='left')
         ttk.Label(status_row, textvariable=self.progress_label, style='Muted.TLabel').pack(side='right')
+        ttk.Label(outer,textvariable=self.network_label,style='Muted.TLabel',wraplength=850).pack(anchor='w')
         log_head = ttk.Frame(outer)
         log_head.pack(fill='x', pady=(8, 5))
         ttk.Label(log_head, text=self.t('logs'), style='Subhead.TLabel').pack(side='left')
@@ -534,6 +547,9 @@ class App(tk.Tk):
             ('with_posts',self.t('with_posts'))
         ]:
             ttk.Checkbutton(frame,text=text,variable=self.vars[key]).pack(anchor='w',padx=16,pady=3)
+        netrow=ttk.Frame(frame); netrow.pack(anchor='w',padx=16,pady=3)
+        ttk.Label(netrow,text='自动恢复等待（小时）' if self.language.get()=='zh' else 'Auto-recovery hours').pack(side='left')
+        ttk.Combobox(netrow,textvariable=self.vars['auto_wait_hours'],values=['0','1','6','12','24'],width=5,state='readonly').pack(side='left',padx=6)
         ttk.Label(frame,text=self.t('output_folder'),style='WhiteMuted.TLabel').pack(anchor='w',padx=16,pady=(16,5))
         pathrow = tk.Frame(frame,bg=WHITE)
         pathrow.pack(fill='x',padx=16)
@@ -617,7 +633,7 @@ class App(tk.Tk):
         except OSError as exc:
             messagebox.showerror(self.t('cannot_create'), str(exc))
 
-    def _resume(self):
+    def _resume(self, context_only=False):
         if self.proc is not None:
             return
         initial = self.last_run_dir or Path(self.vars['out'].get()).expanduser()
@@ -627,18 +643,25 @@ class App(tk.Tk):
         dest = Path(choice).resolve()
         try:
             manifest = json.loads((dest / 'run_manifest.json').read_text(encoding='utf-8'))
-            if manifest.get('version') != VERSION:
-                raise ValueError('A v1.1.2 run folder is required / 请选择 v1.1.2 任务文件夹')
+            if manifest.get('version') not in ('1.1.2', '1.1.3', VERSION):
+                raise ValueError('A v1.1.2–v1.1.4 run folder is required / 请选择 v1.1.2–v1.1.4 任务文件夹')
             checkpoint_exists = (dest / 'checkpoints' / 'settings.json').is_file()
             if not checkpoint_exists and (any((dest / 'checkpoints').rglob('*.json')) or (dest / 'query.json').exists()):
                 raise ValueError('Checkpoint settings are missing / 缺少原始任务参数，请勿覆盖已有检查点')
-            if (dest / 'checkpoints' / 'completed.json').exists():
-                raise ValueError('Run is already complete / 此任务已完成')
+            completed=(dest / 'checkpoints' / 'completed.json').exists()
+            if completed and not context_only: raise ValueError('Run is already complete / 此任务已完成')
+            if context_only and not completed: raise ValueError('Complete core collection first / 请先完成评论采集')
             values = dict(manifest['settings'])
+            values['auto_wait_hours'] = self.vars['auto_wait_hours'].get()
+            if context_only and not values.get('with_posts'): raise ValueError('Post context was not enabled in original run / 原任务未启用帖子上下文')
             command = make_command(values)
             command[command.index('--out') + 1] = str(dest)
             if checkpoint_exists:
                 command.append('--resume')
+            if context_only: command.append('--context-only')
+            manifest['settings']=values
+            manifest.setdefault('initial_version',manifest.get('version'))
+            manifest['version']=VERSION
             # Check the engine lock before touching manifest; engine checks again on launch.
             from shift_corpus_engine import run_lock
             with run_lock(dest):
@@ -694,13 +717,14 @@ class App(tk.Tk):
         self._status('collecting')
         self.start_button.configure(state='disabled')
         self.resume_button.configure(state='disabled')
+        self.context_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
         threading.Thread(target=self._read_output, args=(self.proc, dest), daemon=True).start()
 
     def _read_output(self, process, run_dir: Path):
         try:
             with (run_dir / 'collection.log').open('a', encoding='utf-8') as logfile:
-                logfile.write(f'ShiftCorpus GUI v{VERSION}\n')
+                logfile.write(f'ShiftCorpus GUI v{self.version}\n')
                 logfile.write(f'Started: {self.run_started_at.isoformat()}\n')
                 logfile.write(f'Output: {run_dir}\n\n')
                 logfile.flush()
@@ -768,6 +792,7 @@ class App(tk.Tk):
                         self._log(f'Could not finalize run_manifest.json: {exc}', 'warn')
                 self.start_button.configure(state='normal')
                 self.resume_button.configure(state='normal')
+                self.context_button.configure(state='normal')
                 self.stop_button.configure(state='disabled')
                 self.proc=None
             elif kind=='api':
@@ -775,6 +800,12 @@ class App(tk.Tk):
                 self.test_button.configure(state='normal')
                 ok,text=str(payload[0]),str(payload[1])
                 self._log(text,'good' if ok=='True' else 'error')
+        if self.last_run_dir:
+            try:
+                net=json.loads((self.last_run_dir/'network_report.json').read_text(encoding='utf-8'))
+                n=net.get('requests',0); ok=net.get('successful',0)
+                self.network_label.set(f'API: {ok}/{n} OK | Timeout: {net.get("timeouts",0)} | 429: {net.get("rate_limits",0)} | Interval: {net.get("current_interval",0)}s | Cache: {net.get("cache_hits",0)}')
+            except (OSError,ValueError): pass
         self._poll_id = self.after(120,self._poll)
 
     def _stop(self):

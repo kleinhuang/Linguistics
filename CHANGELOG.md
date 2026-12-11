@@ -1,5 +1,19 @@
 # ShiftCorpus GUI — Changelog / 更新日志
 
+## v1.2.0 — Dual-source desktop collector / 双源图形界面
+
+ShiftCorpus GUI v1.2.0 brings dual-source Reddit comment collection to the bilingual desktop interface.
+
+- Uses Arctic Shift first and queries PullPush for eligible coverage gaps.
+- Samples within 90-day UTC windows, with up to 3 comments per day and a target of 270 per full window.
+- Supports window selection, progress logs, pause, resume, and offline re-export from saved candidates.
+- Exports the source archive and API endpoint for each comment, along with a report of the actual coverage.
+
+### 中文
+
+v1.2.0 为 ShiftCorpus 中英文桌面界面加入双源采集。每个完整的 90 天窗口目标 270 条评论。界面支持窗口选择、实时日志、暂停、恢复和离线重导出。每条评论的来源档案和 API 可在索引中查到。
+
+
 ## v1.1.2 — Reliable collection and resumable runs / 可靠性与断点续采补丁
 
 ### English

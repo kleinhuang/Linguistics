@@ -37,6 +37,9 @@ def load_docs(out):
 
 
 class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        e.NETWORK=e.NetworkController()
+        e.AUTO_WAIT_HOURS=6
     def test_timeout_payload_recovers(self):
         with patch.object(e.urllib.request,'urlopen',side_effect=[Response(b'{"error":"query timed out"}'),Response(b'{"data":[]}')]) as api, patch.object(e.time,'sleep'):
             self.assertEqual(e.fetch_page([('limit','1')],1),[])
@@ -50,7 +53,7 @@ class CheckpointTests(unittest.TestCase):
             self.assertFalse(err.exception.retryable)
             self.assertEqual(api.call_count,1)
 
-    def test_interrupted_day_is_replayed_without_previous_days(self):
+    def test_resume_retries_only_unfinished_draws(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(e.time,'sleep'):
             base=Path(tmp); clean=base/'clean'; interrupted=base/'interrupted'
             with patch.object(e,'fetch_page',side_effect=candidate_page):
@@ -67,14 +70,17 @@ class CheckpointTests(unittest.TestCase):
             cp=interrupted/'checkpoints'/PERIOD
             self.assertTrue((cp/f'{START}.json').exists())
             self.assertFalse((cp/'2022-05-02.json').exists())
+            self.assertTrue((cp/'.2022-05-02.progress').exists())
             self.assertFalse((interrupted/'query.json').exists())
             original=(cp/f'{START}.json').read_bytes()
             with patch.object(e,'fetch_page',side_effect=candidate_page) as api:
                 self.assertEqual(e.main(args(interrupted,'--resume')),0)
-                self.assertEqual(api.call_count,4)
+                self.assertEqual(api.call_count,3)
+                self.assertEqual(api.call_args_list[0].args[0], calls[3])
                 self.assertTrue(all(int(dict(c.args[0])['after'])>=int(datetime(2022,5,2,tzinfo=timezone.utc).timestamp())-1 for c in api.call_args_list))
             self.assertEqual(original,(cp/f'{START}.json').read_bytes())
             self.assertEqual(load_docs(clean), load_docs(interrupted))
+            self.assertFalse((cp/'.2022-05-02.progress').exists())
             self.assertTrue((interrupted/'checkpoints'/'completed.json').is_file())
             self.assertEqual(len({row['id'] for row in load_docs(interrupted)}),len(load_docs(interrupted)))
             with patch.object(e,'fetch_page',side_effect=AssertionError('completed run fetched again')):
@@ -105,8 +111,8 @@ class CheckpointTests(unittest.TestCase):
                     raise e.ApiError('timeout',retryable=True)
                 return candidate_page(params,delay)
             with patch.object(e,'fetch_page',side_effect=outage):
-                self.assertEqual(e.main(args(out)),2)
-            self.assertEqual(count,6) # first day, then 4 cycles on first slot of next day
+                self.assertEqual(e.main(args(out,'--auto-wait-hours','0.1')),2)
+            self.assertEqual(count,5) # first day, then 4 cycles on first slot of next day
             self.assertTrue((out/'checkpoints'/PERIOD/f'{START}.json').is_file())
             self.assertFalse((out/'query.json').exists())
             with patch.object(e,'fetch_page',side_effect=AssertionError('wrong seed fetched')):
@@ -120,11 +126,12 @@ class CheckpointTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.object(e.time,'sleep'):
             out=Path(tmp)
             with patch.object(e,'fetch_page',side_effect=candidate_page),patch.object(e,'fetch_post_batch',side_effect=e.ApiError('timeout',retryable=True)):
-                self.assertEqual(e.main(args(out,'--with-posts')),2)
+                self.assertEqual(e.main(args(out,'--with-posts')),0)
             self.assertEqual(len(list((out/'checkpoints'/PERIOD).glob('2022-*.json'))),3)
-            self.assertFalse((out/'query.json').exists())
+            self.assertTrue((out/'query.json').exists())
+            self.assertEqual(json.loads((out/'query.json').read_text())['result']['postContextStatus'],'pending')
             with patch.object(e,'fetch_page',side_effect=AssertionError('already saved')),patch.object(e,'fetch_post_batch',return_value=[]):
-                self.assertEqual(e.main(args(out,'--resume','--with-posts')),0)
+                self.assertEqual(e.main(args(out,'--resume','--with-posts','--context-only')),0)
             self.assertEqual(len(load_docs(out)),6)
 
     def test_empty_day_is_checkpointed_and_not_retried(self):

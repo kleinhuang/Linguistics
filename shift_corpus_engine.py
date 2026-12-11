@@ -18,13 +18,17 @@ from tls_setup import configure_ca
 _CA_SOURCE = configure_ca()  # inherited by collector subprocess; verification stays on
 
 import argparse
+import sqlite3
+from network_manager import MAX_AUTOMATIC_NETWORK_WAIT, NetworkController, server_wait
+NETWORK = NetworkController()
+AUTO_WAIT_HOURS = 6.0
 import csv
 import hashlib
 import http.client
 import json
 import os
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 import socket
 import random
 import re
@@ -269,73 +273,93 @@ def retryable_http(status: int, detail: str = "") -> bool:
 
 
 def retry_after(exc, delay: float) -> float:
-    # Honor numeric or HTTP-date Retry-After when supplied, and avoid hammering 429 responses.
-    from email.utils import parsedate_to_datetime
-    value = exc.headers.get("Retry-After", "") if exc.headers else ""
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError):
+    return max(15.0, delay, server_wait(exc.headers))
+
+
+NETWORK_RUN_SETTINGS = {'auto_wait_hours', 'delay'}
+
+
+def check_network_wait(wait: float) -> None:
+    if wait > MAX_AUTOMATIC_NETWORK_WAIT:
+        raise ApiError(
+            f'Server returned a wait longer than 24 hours ({wait:.0f}s). '
+            'Collection paused. Resume after the server allows requests again.'
+        )
+
+
+def request_data(url, endpoint, delay_on_limit):
+    for attempt in range(5):
+        NETWORK.before()
+        started = time.monotonic()
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        cooldown = 0.0
+        reset_only_timeout = False
         try:
-            seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-        except (TypeError, ValueError, OverflowError):
-            seconds = 0
-    return max(15.0, delay, seconds)
+            with urllib.request.urlopen(req, timeout=NETWORK.timeout) as res:
+                payload = json.loads(res.read().decode("utf-8"))
+                headers = getattr(res, 'headers', None)
+            if not isinstance(payload, dict):
+                raise ApiError("Unrecognized API response")
+            if payload.get("error"):
+                detail = str(payload['error'])
+                low = detail.lower()
+                temporary = any(t in low for t in ('timeout','timed out','temporarily unavailable','rate limit','超时','限流'))
+                cooldown = max(15.0,server_wait(headers)) if 'rate limit' in low or '限流' in low else max(5.0, server_wait(headers)) if 'timeout' in low or 'timed out' in low or '超时' in low else 0.0
+                outcome = 'server_timeout' if 'timeout' in low or 'timed out' in low or '超时' in low else ('http_429' if cooldown else 'api_error')
+                error = ApiError(detail,retryable=temporary,cooldown=cooldown)
+            elif not isinstance(payload.get('data'), list):
+                raise ApiError('API data is not a list')
+            else:
+                NETWORK.record(endpoint,'ok',started,attempt)
+                break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode('utf-8',errors='replace')
+            cooldown = retry_after(exc,delay_on_limit) if exc.code in (429,503) else 0.0
+            outcome = f'http_{exc.code}'
+            if 'timed out' in detail.lower() or 'timeout' in detail.lower():
+                outcome='server_timeout' if exc.code!=429 else outcome
+                if outcome == 'server_timeout':
+                    cooldown=max(cooldown, 5.0, server_wait(exc.headers))
+                    headers = exc.headers or {}
+                    reset_only_timeout = (
+                        exc.code == 422 and headers.get('X-RateLimit-Reset')
+                        and not headers.get('Retry-After')
+                    )
+            error = ApiError(f'HTTP {exc.code}: {detail[:180]}',exc.code,retryable_http(exc.code,detail),cooldown)
+        except TRANSIENT_TRANSPORT_ERRORS as exc:
+            low=str(exc).lower()
+            outcome = ('certificate_error' if not transient_transport(exc) else 'client_timeout' if isinstance(exc,TimeoutError) or 'timed out' in low else 'transport_error')
+            error = ApiError(f'{type(exc).__name__}: {exc}',retryable=transient_transport(exc))
+        except ApiError as exc:
+            outcome='invalid_response'; error=exc
+        if reset_only_timeout and attempt > 0 and 5 < cooldown <= MAX_AUTOMATIC_NETWORK_WAIT - 5:
+            # Repeated 422s at the minute boundary: give the shared service a few
+            # additional seconds after the advertised reset before retrying.
+            cooldown += min(5, 2 ** attempt)
+            error.cooldown = cooldown
+        will_retry = error.retryable and attempt < 4
+        wait = max(cooldown, min(30, (5 if outcome == 'server_timeout' else 1.2) * 2 ** attempt)) if will_retry else 0
+        NETWORK.record(endpoint,outcome,started,attempt,wait if wait <= MAX_AUTOMATIC_NETWORK_WAIT else 0)
+        check_network_wait(max(wait, cooldown) if error.retryable else wait)
+        print(f'  NETWORK {endpoint} {outcome}; attempt {attempt+1}/5; timeout={NETWORK.timeout}s interval={NETWORK.interval}s; retry_wait={wait:.0f}s: {error}',file=sys.stderr,flush=True)
+        if not will_retry:
+            if error.retryable and cooldown > 0:
+                NETWORK.record(endpoint, 'pending_cooldown', time.monotonic(), wait=cooldown)
+            raise error
+        time.sleep(wait)
+    # Respect a successful response indicating an exhausted rate limit too.
+    if headers and str(headers.get('X-RateLimit-Remaining','')) == '0':
+        wait = max(15, server_wait(headers))
+        check_network_wait(wait)
+        NETWORK.record(endpoint,'cooldown',time.monotonic(),wait=wait)
+        print(f'  NETWORK cooldown {wait:.0f}s (rate limit)',file=sys.stderr,flush=True)
+        time.sleep(wait)
+    return payload['data']
 
 
 def fetch_page(params: list[tuple[str, str]], delay_on_limit: float) -> list[dict]:
-    url = API + "?" + urllib.parse.urlencode(params)
-    last = "Arctic Shift 没有返回结果"
-    for attempt in range(5):
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as res:
-                payload = json.loads(res.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            try:
-                parsed = json.loads(detail)
-                message = str(parsed.get("error") or detail)
-            except json.JSONDecodeError:
-                message = detail or f"HTTP {exc.code}"
-            message = friendly(message, exc.code)
-            retryable = retryable_http(exc.code, detail)
-            cooldown = retry_after(exc, delay_on_limit) if exc.code in {429, 503} else 0.0
-            if not retryable or attempt == 4:
-                raise ApiError(message, exc.code, retryable, cooldown) from exc
-            last = message
-            print(f"  API attempt {attempt + 1}/5: HTTP {exc.code}; retrying", file=sys.stderr)
-            retry_pause(attempt, cooldown)
-            continue
-        except TRANSIENT_TRANSPORT_ERRORS as exc:
-            # Preserve the underlying cause: DNS, SSL, proxy, timeouts, or invalid JSON.
-            last = f"Arctic Shift 请求失败 ({type(exc).__name__}): {exc}"
-            print(f"  API attempt {attempt + 1}/5: {last}", file=sys.stderr)
-            if transient_transport(exc) and attempt < 4:
-                retry_pause(attempt)
-                continue
-            raise ApiError(last, retryable=transient_transport(exc)) from exc
-        if not isinstance(payload, dict):
-            raise ApiError("返回格式无法识别")
-        if payload.get("error"):
-            message = friendly(str(payload["error"]), None)
-            temporary = any(t in message.lower() for t in ("超时", "timeout", "timed out", "temporarily unavailable", "限流"))
-            if not temporary or attempt == 4:
-                raise ApiError(message, retryable=temporary)
-            last = message
-            print(f"  API attempt {attempt + 1}/5: {message}; retrying", file=sys.stderr)
-            retry_pause(attempt, 15.0 if "限流" in message else 0.0)
-            continue
-        data = payload.get("data")
-        if not isinstance(data, list):
-            raise ApiError("返回里没有评论列表")
-        rows = []
-        for item in data:
-            if isinstance(item, dict):
-                comment = slim(item)
-                if comment:
-                    rows.append(comment)
-        return rows
-    raise ApiError(last)
+    data = request_data(API + '?' + urllib.parse.urlencode(params),'comments',delay_on_limit)
+    return [row for item in data if isinstance(item,dict) and (row:=slim(item))]
 
 
 def keep_comment(comment: dict, args: argparse.Namespace) -> bool:
@@ -693,47 +717,8 @@ def slim_post(raw: dict) -> dict | None:
 
 
 def fetch_post_batch(ids: list[str], delay_on_limit: float) -> list[dict]:
-    url = POST_API + "?ids=" + ",".join(ids)
-    last = "Arctic Shift 没有返回帖子"
-    for attempt in range(5):
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as res:
-                payload = json.loads(res.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            message = friendly(detail[:180], exc.code)
-            temporary = retryable_http(exc.code, detail)
-            cooldown = retry_after(exc, delay_on_limit) if exc.code in {429, 503} else 0.0
-            if not temporary or attempt == 4:
-                raise ApiError(message, exc.code, temporary, cooldown) from exc
-            last = message
-            retry_pause(attempt, cooldown)
-            continue
-        except TRANSIENT_TRANSPORT_ERRORS as exc:
-            print(f"  post API attempt {attempt + 1}/5: {type(exc).__name__}: {exc}", file=sys.stderr)
-            if attempt == 4 or not transient_transport(exc):
-                raise ApiError(f"Arctic Shift 帖子请求连续失败: {type(exc).__name__}: {exc}", retryable=transient_transport(exc)) from exc
-            retry_pause(attempt)
-            continue
-        if isinstance(payload, dict) and payload.get("error"):
-            message = friendly(str(payload["error"]), None)
-            temporary = any(t in message.lower() for t in ("超时", "timeout", "timed out", "temporarily unavailable", "限流"))
-            if temporary and attempt < 4:
-                retry_pause(attempt, 15.0 if "限流" in message else 0.0)
-                continue
-            raise ApiError(message, retryable=temporary)
-        data = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(data, list):
-            raise ApiError("返回里没有帖子列表")
-        posts = []
-        for item in data:
-            if isinstance(item, dict):
-                post = slim_post(item)
-                if post:
-                    posts.append(post)
-        return posts
-    raise ApiError(last)
+    data = request_data(POST_API + '?ids=' + ','.join(ids),'posts',delay_on_limit)
+    return [row for item in data if isinstance(item,dict) and (row:=slim_post(item))]
 
 
 def attach_posts(rows: list[dict], args: argparse.Namespace) -> list[dict]:
@@ -746,14 +731,23 @@ def attach_posts(rows: list[dict], args: argparse.Namespace) -> list[dict]:
         if link and link not in seen:
             seen.add(link)
             ids.append(link)
-    ids = ids[:300]
     found: dict[str, dict] = {}
-    for index in range(0, len(ids), 80):
-        batch = fetch_post_batch(ids[index:index + 80], max(args.delay, 1))
-        for post in batch:
-            found[post["id"]] = post
-        if index + 80 < len(ids):
-            time.sleep(args.delay)
+    cache_path = Path(args.out) / 'post_cache.sqlite3'
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(cache_path)) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, payload TEXT NOT NULL, retrieved_at TEXT NOT NULL, source TEXT NOT NULL)')
+        missing = []
+        for pid in ids:
+            hit = db.execute('SELECT payload FROM posts WHERE id=?',(pid,)).fetchone()
+            if hit:
+                found[pid]=json.loads(hit[0]); NETWORK.record('posts','cache_hit',time.monotonic())
+            else: missing.append(pid)
+        for index in range(0,len(missing),80):
+            batch=fetch_post_batch(missing[index:index+80],max(args.delay,1))
+            for post in batch:
+                found[post['id']]=post
+                db.execute('INSERT OR REPLACE INTO posts VALUES (?,?,?,?)',(post['id'],json.dumps(post,ensure_ascii=False),datetime.now(timezone.utc).isoformat(),'arctic-shift'))
+            db.commit()
     grouped: dict[str, list[dict]] = {}
     for row in rows:
         grouped.setdefault(row.get("group") or "", []).append(row)
@@ -845,6 +839,14 @@ def file_stub(name: str) -> str:
     return (cleaned or "corpus")[:80]
 
 
+def write_index(path: Path, columns, rows) -> None:
+    with path.open("w", encoding="utf-8-sig") as stream:
+        stream.write("\t".join(columns) + "\n")
+        for cells in rows:
+            line = "\t".join(re.sub(r"[\t\r\n]+", " ", str(cell)).strip() for cell in cells)
+            stream.write(line + "\n")
+
+
 def write_outputs(rows: list[dict], out: Path, record: dict, flatten: bool, chronological: bool) -> None:
     del flatten
     out.mkdir(parents=True, exist_ok=True)
@@ -866,10 +868,13 @@ def write_outputs(rows: list[dict], out: Path, record: dict, flatten: bool, chro
     if not filters.get("includePostsInCorpus", False):
         chosen = [row for row in chosen if row.get("kind") != "post"]
     buckets: dict[str, list[tuple[dict, str, str, int]]] = {}
+    empty_comment_ids = []
     split = str(filters.get("split") or "half")
     for row in chosen:
         text, quote = clean_document(row.get("body") or "", holder)
         if not text:
+            if row.get("kind") != "post":
+                empty_comment_ids.append(row.get("id") or "")
             continue
         buckets.setdefault(group_key(row, split, str(filters.get("after") or ""), str(filters.get("before") or "")), []).append((row, text, quote, word_count(text)))
     file_stats = []
@@ -877,7 +882,9 @@ def write_outputs(rows: list[dict], out: Path, record: dict, flatten: bool, chro
         items = buckets[name]
         stub = file_stub(name)
         (out / f"{stub}.txt").write_text("\n\n".join(item[1] for item in items) + "\n", encoding="utf-8-sig")
-        index_lines = ["kind\tid\ttimestamp_utc\tdepth\tlink_id\tflair\tauthor\tscore\twords\tpermalink"]
+        index_columns = ("kind", "id", "timestamp_utc", "depth", "link_id", "flair",
+                         "author", "score", "words", "permalink", "source", "source_endpoint")
+        index_rows = []
         quotes = []
         for row, _text, quote, words in items:
             parts = utc_parts(row["createdUtc"])
@@ -893,11 +900,13 @@ def write_outputs(rows: list[dict], out: Path, record: dict, flatten: bool, chro
                 row.get("score") or 0,
                 words,
                 row.get("permalink") or "",
+                record.get("source") or "arctic-shift",
+                POST_API if row.get("kind") == "post" else (record.get("endpoint") or API),
             ]
-            index_lines.append("\t".join(re.sub(r"[\t\r\n]+", " ", str(cell)).strip() for cell in cells))
+            index_rows.append(cells)
             if quote:
                 quotes.append(quote)
-        (out / f"{stub}.index.txt").write_text("\n".join(index_lines) + "\n", encoding="utf-8-sig")
+        write_index(out / f"{stub}.index.txt", index_columns, index_rows)
         # Stable machine-readable record boundaries (unlike blank-line-delimited TXT).
         documents = []
         for row, clean_text, quote, words in items:
@@ -931,6 +940,12 @@ def write_outputs(rows: list[dict], out: Path, record: dict, flatten: bool, chro
     record.setdefault("result", {})["files"] = file_stats
     record["result"]["words"] = sum(item["words"] for item in file_stats)
     record["result"]["documentsExported"] = sum(item["docs"] for item in file_stats)
+    record["result"]["commentsExported"] = sum(row.get("kind") != "post" for items in buckets.values() for row, *_ in items)
+    record["result"]["commentsEmptyAfterCleaning"] = len(empty_comment_ids)
+    record["result"]["emptyCommentIds"] = empty_comment_ids
+    comment_dates = [row["createdUtc"] for items in buckets.values() for row, *_ in items if row.get("kind") != "post"]
+    record["result"]["earliestExportedComment"] = utc_parts(min(comment_dates))["iso"] if comment_dates else None
+    record["result"]["latestExportedComment"] = utc_parts(max(comment_dates))["iso"] if comment_dates else None
     record["result"]["commentOnlyExport"] = not bool(filters.get("includePostsInCorpus", False))
     (out / "README.txt").write_text(readme(record), encoding="utf-8-sig")
     (out / "query.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -984,10 +999,10 @@ def readme(record: dict) -> str:
         "----------------------------------",
         "Each primary corpus .txt file contains cleaned documents separated by blank lines.",
         "Do NOT load README.txt, *.index.txt, or *.quotes.txt as AntConc corpus files.",
-        "The matching .index.txt contains metadata such as timestamps, comment depth, and flair.",
+        "The matching .index.txt records each document's timestamp, source archive, and API endpoint, along with comment depth and flair.",
         "CSV and JSONL preserve one record per document with its ID, even if the body contains blank lines.",
         "Post titles can be retained as context without adding post bodies to the word-frequency corpus.",
-        "For v1.1.2 checkpointed runs, checkpoints/ contains raw saved days; do not import it into AntConc. Use the final exports only after checkpoints/completed.json exists.",
+        "For v1.1.2+ checkpointed runs, checkpoints/ contains raw saved days; do not import it into AntConc. Use the final exports only after checkpoints/completed.json exists.",
         "Depth 0 means a post; depth 1 means a top-level comment. Depth may be blank when the parent is absent.",
         "Create a separate AntConc corpus for each main .txt file when comparing time windows.",
     ]
@@ -1031,10 +1046,10 @@ def readme(record: dict) -> str:
         "--------------------",
         "每个主要语料 .txt 文件包含清洗后的文本，文本之间以空行分隔。",
         "不要将 README.txt、*.index.txt 或 *.quotes.txt 导入 AntConc 作为语料。",
-        "同名 .index.txt 保存时间、评论层级及 flair 等元数据。",
+        "同名 .index.txt 逐条记录时间、来源档案和 API 地址，以及评论层级、flair 等元数据。",
         "CSV 和 JSONL 逐条保存文本与 ID，即使正文包含空行也能准确对应。",
         "帖子标题可作为上下文保留，而不必将帖子正文计入词频语料。",
-        "v1.1.2 断点续采任务的 checkpoints/ 保存原始每日样本，不要导入 AntConc。应在 checkpoints/completed.json 出现后使用最终导出文件。",
+        "v1.1.2+ 断点续采任务的 checkpoints/ 保存原始每日样本，不要导入 AntConc。应在 checkpoints/completed.json 出现后使用最终导出文件。",
         "层级 0 表示帖子，层级 1 表示顶层评论；父评论缺失时层级可能留空。",
         "按时间窗口比较时，建议在 AntConc 中为每个主要 .txt 文件单独建立语料库。",
     ]
@@ -1094,6 +1109,7 @@ def build_record(args: argparse.Namespace, rows: list[dict], stats: dict, retrie
             "onlyPeriod": args.only_period,
             "stratifiedSample": bool(args.stratified_sample),
             "samplePerPeriod": args.sample_per_period,
+            "samplePageSize": args.sample_page_size,
             "scoreBins": args.score_bins,
             "seed": args.seed,
             "localText": args.local,
@@ -1162,6 +1178,7 @@ def load_json_args(path: Path, base: argparse.Namespace) -> None:
     base.stratified_sample = bool(filters.get("stratifiedSample", False))
     if filters.get("samplePerPeriod"):
         base.sample_per_period = int(filters["samplePerPeriod"])
+    base.sample_page_size = int(filters.get("samplePageSize", 100))
     if filters.get("scoreBins"):
         base.score_bins = str(filters["scoreBins"])
     if filters.get("seed") is not None:
@@ -1209,6 +1226,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--only-period", default="", help="只抓一段，例如 2022-05-01_2022-06-29")
     parser.add_argument("--stratified-sample", action="store_true", help="每个半年按天定额抽样，一天内再按钟点分散")
     parser.add_argument("--sample-per-period", type=int, default=2000, help="每个半年保留的评论数；不加 --half 时是整段日期的总数")
+    parser.add_argument("--sample-page-size", type=int, default=100, help="分层抽样每次查询的候选数量（默认100；改变候选池）")
     parser.add_argument("--score-bins", default="0-1,2-10,11+", help="保留该参数以免旧命令失败，抽样不再按分数分层")
     parser.add_argument("--seed", type=int, default=1, help="抽样随机种子，同一种子可复现")
     parser.add_argument("--split", choices=("half", "month", "flair", "none"), default="half")
@@ -1224,8 +1242,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--max-pages", type=int, default=400)
     parser.add_argument("--delay", type=float, default=0.35)
     parser.add_argument("--out", default="shift-corpus")
-    parser.add_argument("--resume", action="store_true", help="Resume a v1.1.2 stratified run in the same output folder")
+    parser.add_argument("--resume", action="store_true", help="Resume a v1.1.2+ stratified run in the same output folder")
+    parser.add_argument("--auto-wait-hours", type=float, default=6, help="Maximum cooldown budget per failure episode; 0 = pause after request retries")
+    parser.add_argument("--context-only", action="store_true", help="Complete missing parent context for a completed comment-only run")
     args = parser.parse_args(argv)
+    if not 0 <= args.auto_wait_hours <= 24: raise SystemExit("--auto-wait-hours must be 0–24")
+    if args.context_only and not (args.resume and args.with_posts and args.stratified_sample and not args.include_posts_in_corpus): raise SystemExit("--context-only requires --resume --stratified-sample --with-posts and comment-only export")
     if args.from_json:
         load_json_args(Path(args.from_json), args)
     raw_subs = args.subreddits if args.from_json else args.subreddit
@@ -1262,6 +1284,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         raise SystemExit("--max 要在 1 到 20000 之间。")
     if not (1 <= args.page_size <= 100):
         raise SystemExit("--page-size 要在 1 到 100 之间。")
+    if not 1 <= args.sample_page_size <= 100:
+        raise SystemExit("--sample-page-size must be between 1 and 100.")
     has_scope = bool(args.subreddits or args.author or args.link_id or args.parent_id or args.top_level)
     has_anchor = bool(args.subreddits or args.author or args.link_id or args.parent_id)
     if args.body and not has_scope:
@@ -1335,7 +1359,7 @@ def slot_moment(day: str, index: int, quota: int, rng: random.Random) -> tuple[i
 
 def sample_params(args: argparse.Namespace, subreddit: str, after_ts: int, before_ts: int) -> list[tuple[str, str]]:
     params: list[tuple[str, str]] = [
-        ("limit", "100"),
+        ("limit", str(args.sample_page_size)),
         ("sort", "asc"),
         ("after", str(after_ts)),
         ("before", str(before_ts)),
@@ -1371,10 +1395,9 @@ def draw_comment(
     for subreddit in subs:
         cursor = moment - 1
         for _attempt in range(3):
-            if tally["pages"]:
-                time.sleep(args.delay)
             try:
-                batch = fetch_page(sample_params(args, subreddit, cursor, day_end), max(args.delay, 1))
+                params = sample_params(args, subreddit, cursor, day_end)
+                batch = recover_call(lambda: fetch_page(params, max(args.delay, 1)), "comment query")
             except ApiError as exc:
                 return None, exc
             tally["pages"] += 1
@@ -1401,7 +1424,7 @@ def draw_comment(
                     remember_duplicate(exact, prefix, dup_exact, dup_prefix)
                 return comment, None
             nxt = max(comment["createdUtc"] for comment in batch)
-            if nxt <= cursor or len(batch) < 100:
+            if nxt <= cursor or len(batch) < args.sample_page_size:
                 break
             cursor = nxt
     return None, None
@@ -1410,7 +1433,7 @@ def draw_comment(
 # Checkpoints contain raw selected comments, not final analysis exports.
 # Each completed day is committed atomically, including days with no eligible results.
 CHECKPOINT_VERSION = 1
-RECOVERY_DELAYS = (60, 120, 240)
+RECOVERY_DELAYS = (60, 120, 300, 600)
 
 
 def atomic_json(path: Path, data) -> None:
@@ -1467,12 +1490,19 @@ def prepare_checkpoint(args: argparse.Namespace) -> Path:
     root = Path(args.out) / "checkpoints"
     meta = root / "settings.json"
     # Reject changed seed, range, filters, quota, window selection or output format.
-    settings = {k: v for k, v in vars(args).items() if k not in {"out", "resume", "from_json", "subreddit"} and not k.startswith("_")}
-    expected = {"schema": CHECKPOINT_VERSION, "engine_version": "1.1.2", "settings": settings}
+    session_settings = NETWORK_RUN_SETTINGS | {"out", "resume", "from_json", "subreddit", "context_only"}
+    settings = {k: v for k, v in vars(args).items() if k not in session_settings and not k.startswith("_")}
+    expected = {"schema": CHECKPOINT_VERSION, "engine_version": "1.1.4", "settings": settings}
     if args.resume:
         if not meta.is_file():
-            raise RuntimeError("No v1.1.2 checkpoint found / 未找到可恢复的 v1.1.2 检查点")
-        if json.loads(meta.read_text(encoding="utf-8")) != expected:
+            raise RuntimeError("No compatible v1.1.2+ checkpoint found / 未找到兼容检查点")
+        prior = json.loads(meta.read_text(encoding="utf-8"))
+        if prior.get("engine_version") in ("1.1.2", "1.1.3"): prior["engine_version"] = "1.1.4"
+        if isinstance(prior.get("settings"), dict):
+            prior["settings"].setdefault("sample_page_size", 100)
+            for key in NETWORK_RUN_SETTINGS:
+                prior["settings"].pop(key, None)
+        if prior != expected:
             raise RuntimeError("Checkpoint settings differ; restore the original parameters / 恢复参数与原任务不一致")
     else:
         if meta.exists() or any(Path(args.out).glob("*.jsonl")) or (Path(args.out) / "query.json").exists():
@@ -1490,16 +1520,21 @@ def restore_seen(rows, args, seen, dup_exact, dup_prefix):
 
 
 def recover_call(operation, label):
-    """Retry temporary failures after a cooling-off period; never mark failures as empty days."""
-    for cycle in range(len(RECOVERY_DELAYS) + 1):
+    """Keep the unfinished day intact; bound automatic cooldown per episode."""
+    cycle = 0
+    waited = 0.0
+    started = time.monotonic()
+    while True:
         try:
             return operation()
         except ApiError as exc:
-            if not exc.retryable or cycle == len(RECOVERY_DELAYS):
+            delay = max(RECOVERY_DELAYS[min(cycle,len(RECOVERY_DELAYS)-1)], exc.cooldown)
+            if not exc.retryable or max(waited,time.monotonic()-started) + delay > AUTO_WAIT_HOURS*3600:
                 raise
-            delay = max(RECOVERY_DELAYS[cycle], exc.cooldown)
-            print(f"  RECOVERY {label}: {exc}; retrying in {delay}s ({cycle+1}/{len(RECOVERY_DELAYS)}). Completed days are saved.", file=sys.stderr, flush=True)
+            print(f'  RECOVERY {label}: {exc}; retrying in {delay:.0f}s. Completed days are saved.',file=sys.stderr,flush=True)
+            NETWORK.record('recovery','cooldown',time.monotonic(),wait=delay)
             time.sleep(delay)
+            waited += delay; cycle += 1
 
 
 def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str) -> tuple[list[dict], dict]:
@@ -1520,6 +1555,7 @@ def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str)
     for day in days:
         quota = quotas[day]
         path = folder / f"{day}.json" if folder is not None else None
+        progress_path = folder / f".{day}.progress" if folder is not None else None
         if path is not None and path.is_file():
             if missing_seen:
                 raise RuntimeError(f"Checkpoint sequence has a missing earlier day: {day}")
@@ -1532,6 +1568,8 @@ def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str)
             restore_seen(day_rows, args, seen, dup_exact, dup_prefix)
             rows.extend(day_rows)
             for key in tally: tally[key] += saved["tally"][key]
+            if progress_path is not None:
+                progress_path.unlink(missing_ok=True)
             print(f"  {day} quota={quota} kept={len(day_rows)} [restored]", file=sys.stderr)
             continue
         # Missing earlier days are normal only when all subsequent days are missing too.
@@ -1547,7 +1585,24 @@ def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str)
             day_rows = []
             rng = random.Random(f"{args.seed}:{period_id}:{day}")
             day_start = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
-            for index in range(quota):
+            next_slot = 0
+            if progress_path is not None and progress_path.is_file():
+                partial = json.loads(progress_path.read_text(encoding="utf-8"))
+                next_slot = partial["next_slot"]
+                day_rows = partial["rows"]
+                ids = {r["id"] for r in day_rows}
+                if (partial["day"] != day or partial["period"] != period_id or partial["quota"] != quota
+                        or not isinstance(next_slot, int) or not (0 < next_slot <= quota)
+                        or len(ids) != len(day_rows) or len(day_rows) > next_slot or ids & seen
+                        or any(r.get("group") != period_id for r in day_rows)):
+                    raise RuntimeError(f"Invalid unfinished checkpoint: {progress_path}")
+                version, state, gauss_next = partial["rng"]
+                rng.setstate((version, tuple(state), gauss_next))
+                restore_seen(day_rows, args, day_seen, day_exact, day_prefix)
+                for key in tally:
+                    day_tally[key] += partial["tally"][key]
+                print(f"  {day} {next_slot}/{quota} draws [restored]", file=sys.stderr)
+            for index in range(next_slot, quota):
                 moment, day_end = slot_moment(day, index, quota, rng)
                 comment, draw_error = draw_comment(args, moment, day_start, day_end, rng, day_seen, day_exact, day_prefix, day_tally)
                 if draw_error:
@@ -1555,9 +1610,14 @@ def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str)
                 if comment:
                     comment["group"] = period_id
                     day_rows.append(comment)
+                if progress_path is not None:
+                    atomic_json(progress_path, {"day": day, "period": period_id, "quota": quota,
+                                               "next_slot": index + 1, "rows": day_rows,
+                                               "tally": {key: day_tally[key] - tally[key] for key in tally},
+                                               "rng": rng.getstate()})
             return day_rows, day_seen, day_exact, day_prefix, day_tally
         try:
-            day_rows, new_seen, new_exact, new_prefix, new_tally = recover_call(collect_day, day)
+            day_rows, new_seen, new_exact, new_prefix, new_tally = collect_day()
         except ApiError as exc:
             error = str(exc)
             print(f"  PAUSED at {day}: {error}. Resume this run after the service recovers.", file=sys.stderr)
@@ -1566,6 +1626,8 @@ def sample_range(args: argparse.Namespace, period_id: str, start: str, end: str)
             atomic_json(path, {"day": day, "period": period_id, "quota": quota, "rows": day_rows,
                               "tally": {key: new_tally[key] - tally[key] for key in tally},
                               "saved_at_utc": datetime.now(timezone.utc).isoformat()})
+            if progress_path is not None:
+                progress_path.unlink(missing_ok=True)
         rows.extend(day_rows)
         seen, dup_exact, dup_prefix, tally = new_seen, new_exact, new_prefix, new_tally
         print(f"  {day} quota={quota} kept={len(day_rows)} [saved]", file=sys.stderr, flush=True)
@@ -1620,7 +1682,9 @@ def gather(args: argparse.Namespace) -> tuple[list[dict], dict]:
                 "scanned": stats.get("scanned"), "pages": stats.get("pages"),
                 "error": stats.get("error")
             })
-            if not stats["error"]:
+            if not stats["error"] and args.with_posts and not args.include_posts_in_corpus and args.split != "flair":
+                assign_depth(rows)  # core comments first; context retrieved after final core export
+            elif not stats["error"]:
                 root = getattr(args, "_checkpoint_root", None)
                 cache = root / period_id / "completed_window.json" if root is not None else None
                 if cache is not None and cache.is_file():
@@ -1687,47 +1751,89 @@ def gather(args: argparse.Namespace) -> tuple[list[dict], dict]:
     return rows, stats
 
 
+def enrich_context(args, rows, record):
+    """Core corpus is already committed. Context failure cannot invalidate it."""
+    out=Path(args.out)
+    try:
+        enriched=attach_posts([dict(r) for r in rows],args)
+        comments=[r for r in enriched if r.get('kind')!='post']
+        missing=sum(bool(r.get('linkId')) and not r.get('linkTitle') for r in comments)
+        record['result'].pop('postContextError',None)
+        record['result']['postContextStatus']='partial' if missing else 'complete'
+        record['result']['postContextMissing']=missing
+        record['result']['posts']=sum(r.get('kind')=='post' for r in enriched)
+        # Update structured context and index only, in a staging directory; retain original TXT corpus.
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            stage=Path(tmp)
+            write_outputs(enriched,stage,record,args.flatten,not args.keep_order)
+            for path in stage.glob('*.txt'):
+                if path.name=='README.txt' or path.name.endswith('.index.txt'): continue
+                if not (out/path.name).is_file() or (out/path.name).read_bytes()!=path.read_bytes():
+                    raise ValueError('Context enrichment would change original corpus text; refused')
+            for path in stage.iterdir():
+                if path.name.endswith(('.jsonl','.csv','.index.txt')) or path.name in ('query.json','README.txt'):
+                    os.replace(path,out/path.name)
+        print(f'  CONTEXT {record["result"]["postContextStatus"]}: {missing} comments without parent titles',file=sys.stderr,flush=True)
+    except (ApiError,OSError,sqlite3.Error,ValueError) as exc:
+        record['result']['postContextStatus']='pending'
+        record['result']['postContextError']=str(exc)
+        atomic_json(out/'query.json',record)
+        print(f'  CONTEXT pending: {exc}; core corpus is complete. Use Fetch Missing Post Context.',file=sys.stderr,flush=True)
+    return 0
+
+
 def run_collection(args: argparse.Namespace) -> int:
-    retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    retrieved = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     rows, stats = gather(args)
-    # A failed resumable run must not masquerade as a complete analysis corpus.
-    if stats["error"] and args.stratified_sample:
-        print(f"Collection incomplete: {stats['error']}. Checkpoints retained; use --resume with the same output folder and parameters.", file=sys.stderr)
+    if stats['error'] and args.stratified_sample:
+        print(f'Collection incomplete: {stats["error"]}. Checkpoints retained; use --resume.',file=sys.stderr)
         return 2
-    record = build_record(args, rows, stats, retrieved)
-    record["collectorVersion"] = "1.1.2"
+    if args.context_only:
+        record=json.loads((Path(args.out)/'query.json').read_text(encoding='utf-8'))
+        return enrich_context(args,rows,record)
+    record=build_record(args,rows,stats,retrieved)
+    record['collectorVersion']='1.1.4'
     if args.stratified_sample:
-        record["checkpointSchema"] = CHECKPOINT_VERSION
-        record["result"]["checkpointedRun"] = True
+        record['checkpointSchema']=CHECKPOINT_VERSION
+        record['result']['checkpointedRun']=True
+    deferred=args.stratified_sample and args.with_posts and not args.include_posts_in_corpus and args.split != "flair"
+    if deferred: record['result']['postContextStatus']='pending'
     if not rows:
-        print(stats["error"] or stats["warning"] or "没有符合条件的评论。", file=sys.stderr)
-        return 1
-    write_outputs(rows, Path(args.out), record, args.flatten, not args.keep_order)
+        print(stats['error'] or stats['warning'] or 'No eligible comments',file=sys.stderr); return 1
+    write_outputs(rows,Path(args.out),record,args.flatten,not args.keep_order)
     if args.stratified_sample:
-        atomic_json(Path(args.out) / "checkpoints" / "completed.json", {"completed_at_utc": retrieved, "comments": record["result"]["comments"]})
-    print(f"wrote {len(rows)} texts -> {args.out}", file=sys.stderr)
-    if stats["error"]:
-        print(stats["error"], file=sys.stderr)
-        return 2
-    if stats["warning"]:
-        print(stats["warning"], file=sys.stderr)
+        atomic_json(Path(args.out)/'checkpoints'/'completed.json',{'completed_at_utc':retrieved,'comments':record['result']['comments']})
+    print(f'wrote {len(rows)} texts -> {args.out}',file=sys.stderr,flush=True)
+    if deferred: enrich_context(args,rows,record)
+    if stats['error']: return 2
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
-    if not args.stratified_sample:
-        return run_collection(args)
+    global NETWORK,AUTO_WAIT_HOURS
+    args=parse_args(sys.argv[1:] if argv is None else argv)
+    NETWORK=NetworkController()
+    AUTO_WAIT_HOURS=args.auto_wait_hours
     try:
         with run_lock(Path(args.out)):
-            args._checkpoint_root = prepare_checkpoint(args)
-            if (args._checkpoint_root / "completed.json").exists():
-                print("This run is already complete / 此任务已完成", file=sys.stderr)
-                return 0
+            NETWORK=NetworkController(args.out,args.delay)
+            if not args.stratified_sample: return run_collection(args)
+            args._checkpoint_root=prepare_checkpoint(args)
+            completed=(args._checkpoint_root/'completed.json').exists()
+            if args.context_only:
+                if not completed: raise RuntimeError('Core corpus must be complete before context-only retrieval')
+                # Refuse to make fresh comment queries if a completed run lost checkpoints.
+                windows=period_windows(args.after,args.before,args.period_days) if args.half else [(f'{args.after}_{args.before}',args.after,args.before)]
+                if args.only_period: windows=[x for x in windows if x[0]==args.only_period]
+                if any(not (args._checkpoint_root/pid/f'{day}.json').is_file() for pid,a,b in windows for day in each_day(a,b)):
+                    raise RuntimeError('Missing completed daily checkpoint; context-only operation refused')
+            elif completed:
+                print('This run is already complete / 此任务已完成',file=sys.stderr); return 0
             return run_collection(args)
-    except (OSError, ValueError, RuntimeError, KeyError) as exc:
-        print(f"Checkpoint error: {exc}", file=sys.stderr)
-        return 2
+    except (OSError,ValueError,RuntimeError,KeyError) as exc:
+        print(f'Checkpoint error: {exc}',file=sys.stderr); return 2
+    finally:
+        NETWORK.report()
 
 
 if __name__ == "__main__":

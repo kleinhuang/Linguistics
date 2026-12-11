@@ -15,6 +15,8 @@ class Response:
         return self.data
 
 class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        engine.NETWORK=engine.NetworkController()
     def test_reset_during_response_read_retries(self):
         class ResetResponse(Response):
             def read(self):

@@ -1,5 +1,5 @@
 # Publishing note / 发布说明
 
-Git history was reconstructed from preserved historical ZIP archives. Historical tags are retrospective. No GitHub releases have been published automatically.
+The early tags were reconstructed from saved ZIP snapshots. See the [current publishing notes](PUBLISHING.md) and [GitHub Releases](https://github.com/kleinhuang/Linguistics/releases).
 
-Git历史根据保存的ZIP重建，早期版本号为追溯命名；本地构建不代表已经发布到GitHub。
+早期标签根据保存的 ZIP 快照追溯整理。当前发布流程见[发布说明](PUBLISHING.md)。
