@@ -24,6 +24,7 @@ ENGINE = ROOT / 'collect_sources.py'
 WINDOW_DAYS = 90
 WINDOW_QUOTA = WINDOW_DAYS * QUOTA
 DAY_RESULT = re.compile(r'^(\d{4}-\d{2}-\d{2}) (arctic-shift|pullpush) \S+: \d+ eligible$')
+RETRY_STARTED = re.compile(r'^AUTO-RETRY: (\d+) days scheduled$')
 
 TEXT = {
     'zh': {
@@ -38,6 +39,17 @@ TEXT = {
         'offline': '离线重导出',
         'progress_days': '已收到 {done}/{total} 天的查询结果',
         'coverage': '导出 {comments}/{target} 条评论 · {full}/{days} 天达标',
+        'retry_progress': '正在自动补跑 {days} 个日期',
+        'retry_result': '自动补跑 {retried_days} 天 · {recovered_days} 天达标',
+        'report_title': '采集结果',
+        'report_details': (
+            '首轮未达标：{first_pass_under_quota_days} 天\n'
+            '其中符合自动补跑条件：{first_pass_retryable_days} 天\n'
+            '实际自动补跑：{retried_days} 天（{live_requests} 次请求）\n'
+            '补跑后达标：{recovered_days} 天\n'
+            '最终仍未达标：{remaining_under_quota_days} 天'
+            '（其中 {remaining_zero_comment_days} 天没有评论）'
+        ),
         'completed_with_gaps': '已完成 · 有缺额',
         'api_testing': '正在测试 Arctic Shift 和 PullPush…',
         'not_dual_run': '请选择包含 collection_settings.json 的双源任务文件夹。',
@@ -55,6 +67,17 @@ TEXT = {
         'offline': 'Re-export offline',
         'progress_days': 'Query results received for {done}/{total} days',
         'coverage': 'Exported {comments}/{target} comments · {full}/{days} days at quota',
+        'retry_progress': 'Automatically retrying up to {days} dates',
+        'retry_result': 'Retried {retried_days} days · {recovered_days} reached quota',
+        'report_title': 'Collection results',
+        'report_details': (
+            'Days below quota after the first pass: {first_pass_under_quota_days}\n'
+            'Of those, days with retryable requests: {first_pass_retryable_days}\n'
+            'Days actually retried: {retried_days} ({live_requests} requests)\n'
+            'Days that reached quota after retry: {recovered_days}\n'
+            'Days still below quota: {remaining_under_quota_days}'
+            ' ({remaining_zero_comment_days} with zero comments)'
+        ),
         'completed_with_gaps': 'Complete with gaps',
         'api_testing': 'Checking Arctic Shift and PullPush…',
         'not_dual_run': 'Choose a dual-source run folder containing collection_settings.json.',
@@ -113,6 +136,8 @@ class DualApp(App):
         self.observed_days = set()
         self.target_days = 0
         self.active_range = ''
+        self.retry_scheduled = None
+        self.offline_run = False
 
     def _layout(self):
         super()._layout()
@@ -280,6 +305,8 @@ class DualApp(App):
         manifest.update(version=self.version, settings=values, command=command)
         self.target_days = days
         self.observed_days.clear()
+        self.retry_scheduled = None
+        self.offline_run = '--offline' in command
         self.active_range = scope or (values['only_period'] or f"{values['after']} — {values['before']}").replace('_', ' — ')
         self.current_window.set(self.t('current_window', window=self.active_range))
         self.network_label.set('—')
@@ -289,24 +316,39 @@ class DualApp(App):
             self.test_button.configure(state='disabled')
 
     def _parse_progress(self, line):
+        retry_started = RETRY_STARTED.fullmatch(line)
+        if retry_started:
+            self.retry_scheduled = int(retry_started[1])
+            self._display_progress()
+            return
         match = DAY_RESULT.match(line)
         if match:
             self.observed_days.add(match[1])
             self._display_progress()
 
     def _display_progress(self):
-        self.progress_label.set(self.t('progress_days', done=len(self.observed_days), total=self.target_days))
+        if self.retry_scheduled is None:
+            self.progress_label.set(self.t('progress_days', done=len(self.observed_days), total=self.target_days))
+        else:
+            self.progress_label.set(self.t('retry_progress', days=self.retry_scheduled))
         if self.target_days and self.status_key not in ('completed', 'completed_with_gaps'):
             self.progress.configure(value=min(99.5, 100 * len(self.observed_days) / self.target_days))
 
-    def _show_report(self):
+    def _show_report(self, notify=False):
         try:
             report = json.loads((self.last_run_dir / 'collection_report.json').read_text(encoding='utf-8'))
             days = report['dates_requested']
-            self.network_label.set(self.t('coverage', comments=report['comments'], target=days * QUOTA,
-                                          full=report['full_days'], days=days))
+            coverage = self.t('coverage', comments=report['comments'], target=days * QUOTA,
+                              full=report['full_days'], days=days)
+            self.network_label.set(coverage)
             if report['full_days'] < days:
                 self._status('completed_with_gaps')
+            retry = report.get('automatic_retry')
+            if retry is not None and not self.offline_run:
+                self.progress_label.set(self.t('retry_result', **retry))
+                if notify:
+                    messagebox.showinfo(self.t('report_title'), f"{coverage}\n\n{self.t('report_details', **retry)}",
+                                        parent=self)
         except (OSError, ValueError, KeyError):
             pass
 
@@ -316,7 +358,7 @@ class DualApp(App):
         if active and self.proc is None:
             self.test_button.configure(state='normal')
             if self.status_key == 'completed':
-                self._show_report()
+                self._show_report(notify=True)
 
     def _stop(self):
         if os.name == 'nt':

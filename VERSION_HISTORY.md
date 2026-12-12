@@ -16,6 +16,7 @@ The following versions reconstruct development chronology from archived snapshot
 | v1.1.1 | Stable | English-first, Chinese-second output README |
 | v1.1.2 | Stable | Daily checkpoints and resumable collection |
 | v1.2.0 | Stable | Dual-source collection and provenance in the desktop GUI |
+| v1.2.1 | Stable | Automatic retry for missing dates and a completion report |
 
 ## Publishing note
 
@@ -39,5 +40,6 @@ The application source is maintained on `shiftcorpus-history`. Published snapsho
 | v1.1.1 | 正式版 | 输出说明文件中英双语 |
 | v1.1.2 | 正式版 | 每日检查点与断点恢复 |
 | v1.2.0 | 正式版 | 双源图形界面与逐条来源索引 |
+| v1.2.1 | 正式版 | 缺额日期自动补跑与采集结果弹窗 |
 
 程序源码位于 `shiftcorpus-history`，已发布的版本见 [GitHub Releases](https://github.com/kleinhuang/Linguistics/releases)。

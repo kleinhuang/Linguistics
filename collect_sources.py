@@ -19,6 +19,10 @@ import shift_corpus_engine as engine
 
 
 POLICIES = (ARCTIC, PULLPUSH, 'arctic-first', 'balanced-fallback')
+RETRYABLE_STATUSES = {
+    'timeout', 'transport_error', 'invalid_response', 'source_cooldown',
+    'http_408', 'http_422', 'http_429', 'http_500', 'http_502', 'http_503', 'http_504',
+}
 
 
 def primary_for(day, policy):
@@ -27,7 +31,7 @@ def primary_for(day, policy):
     return ARCTIC if policy == 'arctic-first' else policy
 
 
-def collect(days, seed, policy, out, budget, resume, page_size, offline=False):
+def collect(days, origin, seed, policy, out, budget, resume, page_size, offline=False):
     primary = {day: primary_for(day, policy) for day in days}
     queues = {source: deque([(day, True) for day in days if primary[day] == source]) for source in ENDPOINTS}
     stop = Event()
@@ -49,9 +53,9 @@ def collect(days, seed, policy, out, budget, resume, page_size, offline=False):
                 if remaining > 0:
                     archive.next_at = max(archive.next_at, time.monotonic() + remaining)
 
-    def fetch(source, day):
+    def fetch(source, day, retry=False):
         path = out / 'candidate_pages' / source / f'{day}.json'
-        if path.is_file():
+        if not retry and path.is_file():
             cached = json.loads(path.read_text(encoding='utf-8'))
             result = Probe(**cached['probe'])
             if offline or day in cached_full_days or result.status in ('ok', 'empty_or_filtered'):
@@ -67,30 +71,82 @@ def collect(days, seed, policy, out, budget, resume, page_size, offline=False):
                                   'probe': vars(probe)})
         return probe, True
 
-    with ThreadPoolExecutor(max_workers=len(archives)) as pool:
+    def run_queue(pool, queues, recovery_sources=None):
         running = {}
-        try:
-            while running or any(queues.values()):
-                active = {item[0] for item in running.values()}
-                for source, queue in queues.items():
-                    if queue and source not in active:
-                        day, is_primary = queue.popleft()
-                        running[pool.submit(fetch, source, day)] = (source, day, is_primary)
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
-                for future in done:
-                    source, day, is_primary = running.pop(future)
-                    probe, live = future.result()
+        for_retry = recovery_sources is not None
+        retry_events = []
+        while running or any(queues.values()):
+            active = {item[0] for item in running.values()}
+            for source, queue in queues.items():
+                if queue and source not in active:
+                    day, is_primary = queue.popleft()
+                    running[pool.submit(fetch, source, day, for_retry)] = (source, day, is_primary)
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                source, day, is_primary = running.pop(future)
+                probe, live = future.result()
+                if live or not for_retry:
                     results[day][source] = probe
-                    if live:
-                        attempted.append(audit_row(day, source, probe))
-                    print(f'{day} {source} {probe.status}: {len(probe.comments)} eligible', flush=True)
-                    if (is_primary and policy not in ENDPOINTS and day < PULLPUSH_LAST_DAY
-                            and len(probe.comments) < QUOTA):
-                        alternate = PULLPUSH if source == ARCTIC else ARCTIC
+                if live:
+                    event = audit_row(day, source, probe)
+                    attempted.append(event)
+                    if for_retry:
+                        retry_events.append(event)
+                print(f'{day} {source} {probe.status}: {len(probe.comments)} eligible', flush=True)
+                if is_primary and len(probe.comments) < QUOTA:
+                    alternate = PULLPUSH if source == ARCTIC else ARCTIC
+                    fallback_allowed = policy not in ENDPOINTS and day < PULLPUSH_LAST_DAY
+                    if for_retry:
+                        fallback_allowed = alternate in recovery_sources[day]
+                    if fallback_allowed:
                         queues[alternate].append((day, False))
+        return retry_events
+
+    with ThreadPoolExecutor(max_workers=len(archives)) as pool:
+        try:
+            run_queue(pool, queues)
+            selected, first_audit = choose_rows(days, results, origin, seed, policy)
+            first_short = {record['date'] for record in first_audit if record['retained'] < QUOTA}
+            recovery_sources = {}
+            for day, sources in results.items():
+                if day.isoformat() in first_short:
+                    retryable = {source for source, probe in sources.items() if probe.status in RETRYABLE_STATUSES}
+                    if retryable:
+                        recovery_sources[day] = retryable
+            retry_events = []
+            final_audit = first_audit
+            if recovery_sources and not offline:
+                print(f'AUTO-RETRY: {len(recovery_sources)} days scheduled', flush=True)
+                for day, sources in recovery_sources.items():
+                    source = primary[day]
+                    if source in sources:
+                        queues[source].append((day, True))
+                    else:
+                        only_failed_source = next(iter(sources))
+                        queues[only_failed_source].append((day, False))
+                retry_events = run_queue(pool, queues, recovery_sources)
+                if retry_events:
+                    selected, final_audit = choose_rows(days, results, origin, seed, policy)
         finally:
             stop.set()
-    return results, attempted, time.monotonic() - started
+
+    retried = {event['date'] for event in retry_events}
+    remaining = {record['date'] for record in final_audit if record['retained'] < QUOTA}
+    recovered = retried - remaining
+    retry_summary = {
+        'first_pass_under_quota_days': len(first_short),
+        'first_pass_retryable_days': len(recovery_sources),
+        'retried_days': len(retried),
+        'recovered_days': len(recovered),
+        'remaining_under_quota_days': len(remaining),
+        'remaining_zero_comment_days': sum(record['retained'] == 0 for record in final_audit),
+        'live_requests': len(retry_events),
+        'retried_dates': sorted(retried),
+        'recovered_dates': sorted(recovered),
+        'remaining_under_quota_dates': sorted(remaining),
+        'probe_events': retry_events,
+    }
+    return selected, final_audit, results, attempted, retry_summary, time.monotonic() - started
 
 
 def choose_rows(days, results, origin, seed, policy):
@@ -199,14 +255,20 @@ def main():
             parser.error('Output already contains a run; use --resume or a new directory.')
         else:
             engine.atomic_json(path, settings)
-        results, attempted, elapsed = collect(days, args.seed, args.policy, args.out, args.budget_seconds,
-                                              args.resume, args.page_size, args.offline)
-        selected, audit = choose_rows(days, results, args.after, args.seed, args.policy)
+        selected, audit, results, attempted, retry_summary, elapsed = collect(
+            days, args.after, args.seed, args.policy, args.out, args.budget_seconds,
+            args.resume, args.page_size, args.offline,
+        )
         summary = export(args.out, selected, audit, args)
         summary.update({'live_requests_this_session': len(attempted), 'wall_seconds_this_session': round(elapsed, 3),
                         'response_bytes_this_session': sum(item['response_bytes'] for item in attempted),
-                        'probe_events': [audit_row(day, source, sample) for day in days for source, sample in results[day].items()]})
+                        'probe_events': [audit_row(day, source, sample) for day in days for source, sample in results[day].items()],
+                        'automatic_retry': retry_summary})
         engine.atomic_json(args.out / 'collection_report.json', summary)
+    if not args.offline:
+        print(f"Automatic retry: {retry_summary['retried_days']} days retried, "
+              f"{retry_summary['recovered_days']} recovered, "
+              f"{retry_summary['remaining_under_quota_days']} still below quota.", flush=True)
     print(f"{summary['comments']} comments from {summary['days_with_data']}/{len(days)} days, {len(attempted)} live requests, {elapsed:.1f}s.", flush=True)
 
 

@@ -1,5 +1,12 @@
 # ShiftCorpus GUI — Changelog / 更新日志
 
+## v1.2.1 — 双源自动补跑 / Dual-source automatic retry
+
+- 首轮结束后，针对仍缺评论而且遇到可重试错误的日期自动补跑一轮。复用原来的查询参数，遵守各来源的冷却和本次运行预算。
+- 任务结束时弹窗显示首轮缺额、实际补跑、恢复达标和剩余缺额的天数。`collection_report.json` 保存补跑请求和日期明细。
+- After the first pass, retries transient source failures once for dates below the daily quota, using the same query settings, source cooldowns, and run budget.
+- The completion dialog reports days below quota, retried days, recovered days, and remaining gaps. The collection report records retry requests and dates.
+
 ## v1.2.0 — Dual-source desktop collector / 双源图形界面
 
 ShiftCorpus GUI v1.2.0 brings dual-source Reddit comment collection to the bilingual desktop interface.
