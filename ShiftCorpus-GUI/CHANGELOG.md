@@ -4,6 +4,12 @@
 
 > Alpha/Beta/RC labels were assigned retrospectively to archived development snapshots. The original app windows did not necessarily display these numbers.
 
+### v1.2.1 — Automatic retry and completion report
+
+- Retries eligible transient request failures once for dates still below quota after the first pass, respecting source cooldowns and the run budget.
+- Shows first-pass gaps, days retried, days recovered, and remaining gaps in the completion dialog. The collection report records retry requests and dates.
+- Reuses existing dual-source task settings and candidate caches when resuming.
+
 ### v1.2.0 — Dual-source desktop collector
 
 - Added Arctic Shift as the default archive with on-demand PullPush fallback for eligible dates.
@@ -56,6 +62,12 @@
 ## 中文
 
 > Alpha、Beta、RC版本号是根据历史开发快照追溯整理的；早期界面显示的版本号不一定与归档标签相同。
+
+### v1.2.1 — 自动补跑与采集结果
+
+- 针对首轮后仍未达标且遇到可重试请求错误的日期自动补跑一轮，遵守数据源冷却和运行时间预算。
+- 完成弹窗显示首轮未达标、实际补跑、补跑后达标和最终仍缺额的天数。采集报告记录补跑日期和请求明细。
+- 恢复已有双源任务时复用任务设置和候选缓存。
 
 ### v1.2.0 — 双源图形界面
 
